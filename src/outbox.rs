@@ -189,7 +189,13 @@ pub fn submit(entry: &mut Entry, forge: &dyn Forge, home: &Path) -> Result<()> {
             if !ws.has_branch(&branch) {
                 bail!("branch {branch} is missing from the local workspace");
             }
-            let fork = forge.ensure_fork(&entry.repo)?;
+            // A donor who owns the project cannot fork it; the branch goes to
+            // the project itself.
+            let fork = if entry.repo.owner.eq_ignore_ascii_case(&entry.donor) {
+                entry.repo.clone()
+            } else {
+                forge.ensure_fork(&entry.repo)?
+            };
             // A brand-new fork can take a few seconds to accept pushes.
             let mut attempt = 0;
             loop {
