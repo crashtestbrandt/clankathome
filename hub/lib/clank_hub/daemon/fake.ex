@@ -373,6 +373,7 @@ defmodule ClankHub.Daemon.Fake do
         "changes" => ["greet.sh +1 -1"],
         "claim_expires" => from_now(4 * 3600),
         "result_ref" => nil,
+        "verified" => true,
         "duration_s" => 133,
         "patch" =>
           "diff --git a/greet.sh b/greet.sh\nindex 3b18e51..0a0b1c2 100755\n--- a/greet.sh\n+++ b/greet.sh\n" <>

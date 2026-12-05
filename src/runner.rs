@@ -6,10 +6,13 @@
 //!                   setup       runs    result        post      comment
 //! ```
 //!
-//! Pre-work and post-work commands a project asks for (`agent.setup`,
-//! `agent.check`) run inside the agent's sandbox, because that is the only
-//! sandbox clank has. What clank does itself is on either side of it: a clean
-//! checkout before, and after, an inspection of what was actually produced.
+//! Clank does the work on either side of the agent itself. Before: a clean
+//! checkout, then the project's `agent.setup` commands in clank's own
+//! sandbox, which is the only time anything can reach a package registry.
+//! After: an inspection of what was actually produced and, for a fix, the
+//! project's `agent.check` commands again, built from clean with no network.
+//! Where a machine has no sandbox clank can use, the agent runs setup inside
+//! its own, and its report of the checks is all there is.
 
 use std::path::{Path, PathBuf};
 
@@ -20,11 +23,11 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{Agent, AgentRequest, AgentRun};
 use crate::budget::{Headroom, Ledger, LedgerEntry, check_budget, check_headroom, in_windows, paused};
 use crate::config::{Config, Mode};
+use crate::deps::{self, Dirs, Prepared};
 use crate::forge::Forge;
 use crate::git::Workspace;
 use crate::outbox::{self, Entry, Outbox, State};
 use crate::protocol::{Marker, claim_winner};
-use crate::sandbox::Sandbox;
 use crate::types::{RepoId, Verdict, WorkKind};
 use crate::work::{self, BRANCH_PREFIX, Unit};
 
@@ -189,7 +192,14 @@ fn clip_chars(s: &str, max: usize) -> String {
 /// Post-work: decide whether the agent's output is something to post.
 /// `Err(reason)` means abandon. Nothing here trusts the agent's prose: the
 /// status and check lines are parsed, and the change is read from git.
-fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut Entry) -> Result<Result<(), String>> {
+fn evaluate(
+    ctx: &Ctx,
+    unit: &Unit,
+    ws: &Workspace,
+    run: &AgentRun,
+    prepared: bool,
+    entry: &mut Entry,
+) -> Result<Result<(), String>> {
     if !run.ok {
         return Ok(Err(format!("the agent run failed: {}", run.error.as_deref().unwrap_or("unknown error"))));
     }
@@ -236,7 +246,7 @@ fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut 
         return Ok(Err(unmet));
     }
     // The agent says the checks pass. See for ourselves.
-    let verified = match verify(ctx, unit, ws, &entry.log) {
+    let verified = match verify(ctx, unit, ws, prepared, &entry.log) {
         Verification::Passed => true,
         Verification::Skipped => false,
         Verification::Failed(why) => return Ok(Err(why)),
@@ -276,37 +286,37 @@ enum Verification {
     Failed(String),
 }
 
-/// Post-work, by clank itself: run the project's checks in clank's own
-/// sandbox, with the network off, against what the agent left behind.
-fn verify(ctx: &Ctx, unit: &Unit, ws: &Workspace, agent_log: &Path) -> Verification {
+/// Post-work, by clank itself: build the staged change from clean and run
+/// the project's checks, in clank's own sandbox with the network off.
+///
+/// Everything untracked goes first, build output and installed dependencies
+/// included, so nothing the agent left outside the change can affect the
+/// outcome. Setup then runs again, offline, against the read-only cache.
+fn verify(ctx: &Ctx, unit: &Unit, ws: &Workspace, prepared: bool, agent_log: &Path) -> Verification {
     let checks = &unit.manifest.agent.check;
-    if checks.is_empty() || !ctx.cfg.sandbox.verify {
+    if checks.is_empty() || !ctx.cfg.sandbox.verify || !prepared {
         return Verification::Skipped;
     }
-    let scratch = ws.tree.parent().unwrap_or(&ws.tree).join("scratch");
-    let sandbox = match Sandbox::new(&ws.tree, &scratch, &ctx.cfg.sandbox.deny_read_paths()) {
-        Ok(s) if s.probe().is_ok() => s,
-        _ => return Verification::Skipped,
+    let Some(sandbox) = Dirs::beside(&ws.tree).rebuild(&ctx.cfg.sandbox) else {
+        return Verification::Skipped;
     };
-    (ctx.progress)("re-running the project's checks");
-    let log = agent_log.with_extension("verify.log");
-    let mut left = Duration::minutes(ctx.cfg.sandbox.verify_timeout_minutes.max(1) as i64).to_std().unwrap_or_default();
-    for check in checks {
-        match sandbox.run(check, left, &log) {
-            Ok(ran) if ran.ok => left = left.saturating_sub(ran.duration),
-            Ok(ran) if ran.timed_out => {
-                return Verification::Failed(format!("check `{check}` did not finish in time when clank re-ran it"));
-            }
-            Ok(_) => {
-                return Verification::Failed(format!(
-                    "check `{check}` failed when clank re-ran it (see {})",
-                    log.display()
-                ));
-            }
-            Err(_) => return Verification::Skipped,
-        }
+    (ctx.progress)("rebuilding from clean and re-running the checks");
+    if ws.clean_untracked().is_err() {
+        return Verification::Skipped;
     }
-    Verification::Passed
+    let log = agent_log.with_extension("verify.log");
+    let budget = std::time::Duration::from_secs(ctx.cfg.sandbox.verify_timeout_minutes.max(1) * 60);
+    let started = std::time::Instant::now();
+    if let Err(what) = deps::run_all(&sandbox, &unit.manifest.agent.setup, budget, &log) {
+        return Verification::Failed(format!(
+            "setup command {what} when clank rebuilt from clean with no network (see {})",
+            log.display()
+        ));
+    }
+    match deps::run_all(&sandbox, checks, budget.saturating_sub(started.elapsed()), &log) {
+        Ok(()) => Verification::Passed,
+        Err(what) => Verification::Failed(format!("check {what} when clank re-ran it (see {})", log.display())),
+    }
 }
 
 fn attempt(ctx: &Ctx, unit: &Unit, mode: Mode, claimed: Option<(u64, DateTime<Utc>)>) -> Result<Outcome> {
@@ -338,12 +348,35 @@ fn attempt(ctx: &Ctx, unit: &Unit, mode: Mode, claimed: Option<(u64, DateTime<Ut
         }
     };
 
-    // Work: the agent, in its sandbox, including the project's setup and checks.
-    let (network, _dropped) = ctx.cfg.sandbox.permitted(&unit.manifest.agent.network);
-    let prompt = work::prompt(unit, &network, base_ref.as_deref())?;
+    // Pre-work, continued: fetch dependencies, with no agent present.
     let log = ctx.home.join("logs").join(format!("{id}.jsonl"));
+    let dirs = Dirs::beside(&ws.tree);
+    if !unit.manifest.agent.setup.is_empty() {
+        (ctx.progress)("fetching dependencies");
+    }
+    let prepared = match deps::fetch(&ctx.cfg.sandbox, &unit.manifest, &dirs, &log.with_extension("setup.log")) {
+        Prepared::Ready => true,
+        Prepared::NoSandbox => false,
+        // No agent ran, so nothing was spent and nothing goes in the ledger.
+        Prepared::Failed(why) => {
+            if let Some(c) = claim_comment {
+                let _ = outbox::release(ctx.forge, &unit.repo, c, unit.kind, &ctx.donor, ctx.agent.kind());
+            }
+            return Ok(Outcome::Abandoned(why));
+        }
+    };
+
+    // Work: the agent, in its sandbox. With dependencies in place it gets no
+    // network at all; otherwise it runs setup itself with the allowed domains.
+    let (network, env) = if prepared {
+        (Vec::new(), dirs.offline_env())
+    } else {
+        (ctx.cfg.sandbox.permitted(&unit.manifest.agent.network).0, Vec::new())
+    };
+    let prompt = work::prompt(unit, &network, prepared, base_ref.as_deref())?;
     (ctx.progress)(&format!("{} is working on it", ctx.agent.kind()));
-    let run = ctx.agent.run(&AgentRequest { prompt: &prompt, workdir: &ws.tree, network: &network, log: &log })?;
+    let run =
+        ctx.agent.run(&AgentRequest { prompt: &prompt, workdir: &ws.tree, network: &network, env: &env, log: &log })?;
 
     (ctx.progress)("checking what it produced");
     let mut entry = Entry {
@@ -371,7 +404,7 @@ fn attempt(ctx: &Ctx, unit: &Unit, mode: Mode, claimed: Option<(u64, DateTime<Ut
         duration_s: run.duration.as_secs(),
         log,
     };
-    let verdict = evaluate(ctx, unit, &ws, &run, &mut entry);
+    let verdict = evaluate(ctx, unit, &ws, &run, prepared, &mut entry);
 
     // The run spent subscription whatever came of it, so it always counts.
     let label = match &verdict {

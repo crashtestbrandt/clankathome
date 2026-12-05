@@ -9,12 +9,18 @@ It is a Phoenix LiveView application and a client of the `clank` daemon's local 
 You need Elixir 1.17 and Erlang/OTP 27 (`.tool-versions` pins them for asdf).
 
 ```sh
+clank up
+```
+
+That starts the daemon and this application together, runs `mix setup` the first time, and opens the browser already signed in. To run the two halves yourself:
+
+```sh
 mix setup            # dependencies and assets, once
 clank daemon         # in another terminal
 mix phx.server
 ```
 
-The server prints a link:
+Started that way, the server prints a link:
 
 ```
 clank@home is ready. Open http://127.0.0.1:4747/?token=…

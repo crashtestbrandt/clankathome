@@ -39,12 +39,12 @@ jobs:
       # where a POSIX shell is the norm. Windows is checked for compilation.
       - name: Test
         if: runner.os != 'Windows'
+        # Both hosted runners have a sandbox clank can use. Requiring it makes
+        # a broken sandbox fail the run; without this the tests that need
+        # one skip themselves.
+        env:
+          CLANK_REQUIRE_SANDBOX: "1"
         run: cargo test --locked
-      # Shows whether this runner has a sandbox clank can use; the tests skip
-      # themselves, with a message, where it does not.
-      - name: Sandbox
-        if: runner.os != 'Windows'
-        run: cargo test --locked --lib sandbox -- --nocapture
 
   hub:
     name: Web interface

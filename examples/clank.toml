@@ -20,11 +20,13 @@ agents = []                       # e.g. ["claude"]; empty accepts any agent
 instructions = """
 Keep changes minimal. Match the existing code style.
 """
-# Pre-work: prepare a fresh checkout. Runs in the sandbox before anything else.
-setup = ["cargo fetch"]
-# Post-work: every one of these must pass, in the sandbox, before a fix is proposed.
-check = ["cargo test"]
-# Domains your build and tests need. Donors only allow well-known package registries.
+# Pre-work: download everything the build needs. This is the only step with a
+# network; the agent and the checks run without one.
+setup = ["cargo fetch --locked"]
+# Post-work: every one of these must pass, built from clean, before a fix is proposed.
+check = ["cargo test --locked"]
+# Hosts setup downloads from. Donors only allow well-known package registries.
+# Run `clank manifest try owner/name` to see whether this all works.
 network = ["crates.io", "static.crates.io", "index.crates.io"]
 
 [paths]

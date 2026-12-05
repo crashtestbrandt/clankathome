@@ -270,10 +270,19 @@ fn command_list(commands: &[String]) -> String {
 }
 
 /// Pre-work: what must happen in a fresh checkout before the task itself.
-fn setup(unit: &Unit) -> String {
+/// When clank has already run setup (`prepared`), the agent is told so.
+fn setup(unit: &Unit, prepared: bool) -> String {
     let s = &unit.manifest.agent.setup;
     if s.is_empty() {
         return String::new();
+    }
+    if prepared {
+        return format!(
+            "## Before you start\nThese setup commands have already been run for you, so dependencies are in place:\n{}\n\
+             Do not run them again. Nothing can be downloaded: if a command needs something that is missing, stop and \
+             report `blocked`, naming the command and what it wanted.\n\n",
+            command_list(s)
+        );
     }
     format!(
         "## Before you start\nRun these setup commands first, in order. If one fails, stop and report `blocked`, \
@@ -333,7 +342,8 @@ pub fn is_result(kind: WorkKind, status: &str) -> bool {
     }
 }
 
-pub fn prompt(unit: &Unit, network: &[String], base_ref: Option<&str>) -> Result<String> {
+/// `prepared` says clank has already run the project's setup commands.
+pub fn prompt(unit: &Unit, network: &[String], prepared: bool, base_ref: Option<&str>) -> Result<String> {
     let n = unit.item.number;
     let rules = common_rules(unit, network);
     Ok(match unit.kind {
@@ -358,7 +368,7 @@ pub fn prompt(unit: &Unit, network: &[String], base_ref: Option<&str>) -> Result
                  ## The issue\n{UNTRUSTED}\n{thread}\n\n{format}",
                 repo = unit.repo,
                 max = fix.max_diff_lines,
-                setup = setup(unit),
+                setup = setup(unit, prepared),
                 checks = checks(unit),
                 thread = fence("issue", &thread(unit)),
                 format = answer_format(
@@ -375,7 +385,7 @@ pub fn prompt(unit: &Unit, network: &[String], base_ref: Option<&str>) -> Result
              ## Rules\n{rules}\n\
              ## The report\n{UNTRUSTED}\n{thread}\n\n{format}",
             repo = unit.repo,
-            setup = setup(unit),
+            setup = setup(unit, prepared),
             thread = fence("issue", &thread(unit)),
             format = answer_format(
                 &Unit { manifest: without_checks(&unit.manifest), ..unit.clone() },
@@ -400,7 +410,7 @@ pub fn prompt(unit: &Unit, network: &[String], base_ref: Option<&str>) -> Result
                  ## Checks\n{checks}\n\n\
                  ## The pull request\n{UNTRUSTED}\n{thread}\n\n{format}",
                 repo = unit.repo,
-                setup = setup(unit),
+                setup = setup(unit, prepared),
                 checks = checks(unit),
                 thread = fence("pull-request", &thread(unit)),
                 format = answer_format(unit, "write the review: findings ordered by severity"),

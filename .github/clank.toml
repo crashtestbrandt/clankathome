@@ -17,6 +17,7 @@ This is a Rust project: a library (src/lib.rs and its modules) and a binary (src
 Keep changes minimal and match the surrounding style. Format with `cargo fmt`.
 Add a unit test beside the code you change when the behaviour is testable.
 """
+setup = ["cargo fetch --locked"]
 check = ["cargo test --locked", "cargo fmt --check"]
 network = ["crates.io", "static.crates.io", "index.crates.io"]
 

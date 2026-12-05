@@ -114,6 +114,14 @@ impl Workspace {
         self.restore_pointer()
     }
 
+    /// Remove everything git does not track, ignored files included: build
+    /// output, installed dependencies, anything else left lying around.
+    /// Staged changes are tracked, so they stay.
+    pub fn clean_untracked(&self) -> Result<()> {
+        self.git(&["clean", "-fdxq"])?;
+        self.restore_pointer()
+    }
+
     /// Fetch a pull request's head and return a ref naming it.
     pub fn fetch_pr(&self, number: u64) -> Result<String> {
         let local = format!("refs/clank/pr-{number}");
