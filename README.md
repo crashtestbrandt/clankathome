@@ -2,7 +2,7 @@
 
 **Donate the AI subscription headroom you weren't going to use to open source projects that asked for it.**
 
-Most weeks, part of a Claude or Codex subscription resets unspent. Meanwhile maintainers have issues nobody has time to reproduce, pull requests waiting on a first review, and small bugs with obvious fixes. `clank` is a client, in the spirit of Folding@Home, that notices when you have usage to spare and spends it on that work.
+Most weeks, part of a Claude or Codex subscription resets unspent. Meanwhile maintainers have issues nobody has time to reproduce, pull requests waiting on a first review, and small bugs with obvious fixes. `clank` is a client, in the spirit of [Folding@Home](https://foldingathome.org), that notices when you have usage to spare and spends it on that work.
 
 <p align="center">
   <img src="docs/demo/overview.svg" alt="Running clank with no arguments shows its wordmark and commands grouped by what you are doing" width="760">
@@ -163,9 +163,18 @@ You stay in control:
 
 - **Volume.** `max_open_prs` caps open donated pull requests across all donors. One donor works an item at a time, and an item is left alone after `max_attempts`.
 - **Scope.** `paths.deny` lists what donated changes may not touch. CI workflows and the manifest itself are always off limits. `max_diff_lines` bounds the size of a fix.
-- **Quality bar.** `agent.setup` prepares a checkout, and every command in `agent.check` must pass, both for the agent and again when the donor's client re-runs it, or no pull request is opened. `agent.instructions` reaches the agent with every unit.
+- **Quality bar.** `agent.setup` fetches your dependencies, and every command in `agent.check` must pass, both for the agent and again when the donor's client rebuilds the fix from clean, or no pull request is opened. `agent.instructions` reaches the agent with every unit.
 - **Disclosure.** Every pull request and comment says an AI agent wrote it, which one, and whose donated usage paid for it. Agent-written text cannot @-mention anyone.
 - **Exit.** Remove a label and pending work for that item is not posted. Delete the manifest and everything stops.
+
+Find out whether a donor's machine can build your project before one tries:
+
+```sh
+clank manifest try owner/name                          # the manifest on your default branch
+clank manifest try owner/name --manifest clank.toml    # one you have not committed yet
+```
+
+It clones the project, runs `setup` with only the hosts you listed reachable, then builds from clean and runs every check with no network, and reports each command and any host that was refused. No agent runs and nothing is posted.
 
 The full format is in [docs/manifest.md](docs/manifest.md).
 
@@ -174,10 +183,11 @@ The full format is in [docs/manifest.md](docs/manifest.md).
 Running an agent on other people's repositories, fed text written by strangers, is the dangerous part of this idea. The design assumes the issue text is hostile.
 
 - **The agent holds no credentials.** Clank does every GitHub read and write itself, through your `gh` login. The agent's environment is scrubbed of tokens and API keys, and it cannot reach GitHub.
-- **The agent is sandboxed.** With Claude Code, shell commands can write only inside the checkout and a temporary directory, cannot read `~/.ssh`, `~/.aws`, `~/.config/gh` and similar, and reach the network only at package registries the project asked for and you allow. Codex runs in its `workspace-write` sandbox with the network off.
+- **The agent is sandboxed.** With Claude Code, shell commands can write only inside the checkout and a temporary directory, cannot read `~/.ssh`, `~/.aws`, `~/.config/gh` and similar, and have no network. Codex runs in its `workspace-write` sandbox, also with the network off.
+- **Dependencies are fetched without the agent.** Before the agent starts, clank runs the project's setup in its own sandbox, where the only way out is a proxy that passes HTTPS to the package registries the project asked for and you allow.
 - **Your own agent setup stays out of it.** Claude Code runs in safe mode with no MCP servers, so no hooks, skills, plugins or `CLAUDE.md` are loaded, yours or the repository's. Codex skips your config file and exec rules.
 - **Clank does not run code from the checkout.** The real git directory lives outside the tree the agent can write to, and hooks are disabled, so a planted git hook or config never executes.
-- **Output is checked, not trusted.** The change is read from git, not from the agent's description: protected paths, binary files, symlinks and oversized diffs all cause the attempt to be abandoned. For a fix, clank re-runs the project's checks itself, in its own sandbox with the network off, and proposes nothing unless they pass.
+- **Output is checked, not trusted.** The change is read from git, not from the agent's description: protected paths, binary files, symlinks and oversized diffs all cause the attempt to be abandoned. For a fix, clank deletes everything git does not track, rebuilds in its own sandbox with the network off, runs the project's checks, and proposes nothing unless they pass.
 
 What is not yet covered is listed in [docs/how-it-works.md](docs/how-it-works.md#known-gaps).
 
@@ -192,6 +202,7 @@ What is not yet covered is listed in [docs/how-it-works.md](docs/how-it-works.md
 | Claude Code and Codex adapters, sandboxing, usage readout | Run for real on macOS (Claude Code 2.1, Codex CLI 0.173) against the local demo project |
 | Reading from GitHub (repository lookup, manifests, topic search) | Run against live public repositories |
 | Writing to GitHub (claims, pushes, pull requests, comments) | Run live against this repository: a triage report on [#3](https://github.com/crashtestbrandt/clankathome/issues/3) and a fix as [#5](https://github.com/crashtestbrandt/clankathome/pull/5) |
+| Fetching dependencies through the allowlist, then building from clean with no network | Run on macOS against four real projects (Cargo and Mix); the sandbox and proxy are tested on Linux in CI |
 | Forking another owner's project, and review work | **Not yet run against live GitHub** (both need a second account) |
 | Linux, Windows | **Not yet run** |
 

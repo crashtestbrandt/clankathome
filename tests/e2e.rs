@@ -377,3 +377,132 @@ fn clank_reruns_the_checks_and_does_not_take_the_agents_word() {
     let Outcome::Queued(entry, _) = off.run(WorkKind::Fix, Mode::Queue) else { panic!("expected a queued fix") };
     assert!(!entry.verified);
 }
+
+/// Whether this machine has a sandbox clank can use, which decides what the
+/// tests below can prove.
+fn sandboxed() -> bool {
+    clankathome::deps::set_helper(Path::new(env!("CARGO_BIN_EXE_clank")));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tree")).unwrap();
+    clankathome::sandbox::Sandbox::new(&dir.path().join("tree"), &dir.path().join("s"), &[])
+        .and_then(|s| s.probe())
+        .is_ok()
+}
+
+impl Rig {
+    /// Work a unit after adjusting the manifest the project published.
+    fn run_with(&self, kind: WorkKind, mode: Mode, adjust: impl Fn(&mut Unit)) -> Outcome {
+        let agent = agent::build(&self.cfg.agent, &self.cfg.sandbox, &self.home).unwrap();
+        let ctx = Ctx {
+            cfg: &self.cfg,
+            home: &self.home,
+            forge: &self.fx.forge,
+            agent: agent.as_ref(),
+            donor: DONOR.into(),
+            progress: &|_| {},
+        };
+        let mut unit = self.unit(kind).expect("a unit to work");
+        adjust(&mut unit);
+        runner::run_unit(&ctx, &unit, mode).unwrap()
+    }
+}
+
+#[test]
+fn clank_fetches_dependencies_itself_and_the_agent_works_offline() {
+    if !sandboxed() {
+        return;
+    }
+    // Setup leaves a "dependency" in the cache. The agent refuses to work
+    // unless it is there and the tools have been told to stay offline.
+    let script =
+        format!("test -f \"$CARGO_HOME/dep\" && test \"$CARGO_NET_OFFLINE\" = true || exit 9; {}", demo::AGENT_SCRIPT);
+    let rig = rig(&script);
+    let outcome = rig.run_with(WorkKind::Fix, Mode::Queue, |unit| {
+        unit.manifest.agent.setup = vec!["mkdir -p \"$CARGO_HOME\" && echo crate > \"$CARGO_HOME/dep\"".into()];
+    });
+    let Outcome::Queued(entry, _) = outcome else { panic!("expected a queued fix, got {outcome:?}") };
+    assert!(entry.verified, "setup ran again, offline, when the fix was rebuilt from clean");
+    assert_eq!(entry.changes, ["greet.sh +1 -1"]);
+    let project = std::fs::read_dir(rig.home.join("work")).unwrap().next().unwrap().unwrap().path();
+    let cache = project.join("cache");
+    assert!(cache.join("cargo/dep").is_file(), "the cache sits beside the checkout: {}", cache.display());
+}
+
+#[test]
+fn a_failed_setup_stops_the_unit_before_any_subscription_is_spent() {
+    if !sandboxed() {
+        return;
+    }
+    let rig = rig(demo::AGENT_SCRIPT);
+    let outcome = rig.run_with(WorkKind::Fix, Mode::Queue, |unit| {
+        unit.manifest.agent.setup = vec!["echo no such registry >&2; exit 1".into()];
+    });
+    let Outcome::Abandoned(reason) = outcome else { panic!("expected the unit to be abandoned, got {outcome:?}") };
+    assert!(reason.contains("setup command") && reason.contains("failed"), "{reason}");
+    assert!(Ledger::new(&rig.home).entries().unwrap().is_empty(), "no agent ran, so nothing counts against the budget");
+    assert!(
+        matches!(rig.markers(7).as_slice(), [Marker::Done { outcome: Done::Abandoned, .. }]),
+        "the claim is released"
+    );
+}
+
+#[test]
+fn what_the_agent_leaves_outside_the_change_does_not_count() {
+    if !sandboxed() {
+        return;
+    }
+    // The agent fixes nothing that matters to the check. It plants a build
+    // product, hides it from git, and truthfully reports the check passing.
+    let rig = rig("cat >/dev/null; echo ok > built.marker; echo built.marker > .gitignore; \
+         printf 'CLANK-RESULT: fixed\\nCLANK-CHECK: pass test -f built.marker\\n\\nDone.\\n'");
+    let outcome = rig.run_with(WorkKind::Fix, Mode::Queue, |unit| {
+        unit.manifest.agent.check = vec!["test -f built.marker".into()];
+    });
+    let Outcome::Abandoned(reason) = outcome else { panic!("expected the fix to be refused, got {outcome:?}") };
+    assert!(reason.contains("failed when clank re-ran it"), "{reason}");
+}
+
+#[test]
+fn setup_reaches_allowed_hosts_through_the_proxy_and_nothing_else() {
+    use clankathome::deps::{self, Dirs, Prepared};
+    use std::io::{Read, Write};
+
+    if !sandboxed() {
+        return;
+    }
+    // A stand-in registry on this machine.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let registry = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let mut buf = [0u8; 1024];
+            let _ = conn.read(&mut buf);
+            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong");
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("tree")).unwrap();
+    let dirs = Dirs::beside(&dir.path().join("tree"));
+    let mut cfg = Config::default().sandbox;
+    cfg.extra_domains = vec![registry.clone()];
+    let manifest = |setup: &str| {
+        let mut m = clankathome::manifest::Manifest::parse("schema = 1\n").unwrap();
+        m.agent.setup = vec![setup.to_string()];
+        m.agent.network = vec![registry.clone()];
+        m
+    };
+    let curl = "curl -sS --max-time 10 --proxytunnel -x \"$HTTPS_PROXY\"";
+    let log = dir.path().join("setup.log");
+
+    let allowed = manifest(&format!("{curl} http://{registry}/ | grep -q pong"));
+    assert_eq!(deps::fetch(&cfg, &allowed, &dirs, &log), Prepared::Ready, "{}", std::fs::read_to_string(&log).unwrap());
+
+    let elsewhere = manifest(&format!("{curl} https://not-a-registry.example/"));
+    let Prepared::Failed(why) = deps::fetch(&cfg, &elsewhere, &dirs, &log) else { panic!("expected a refusal") };
+    assert!(why.contains("refused access to not-a-registry.example"), "{why}");
+
+    // Without the proxy's address, there is no way out at all.
+    let direct = manifest(&format!("curl -sS --max-time 5 --noproxy '*' http://{registry}/"));
+    assert!(matches!(deps::fetch(&cfg, &direct, &dirs, &log), Prepared::Failed(_)));
+}

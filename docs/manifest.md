@@ -6,6 +6,7 @@ A manifest is how a project opts in to donated work and says what it wants. It i
 clank manifest init > .github/clank.toml   # a commented starter
 clank manifest check                       # validate the one in this directory
 clank manifest check owner/name            # validate one on GitHub
+clank manifest try owner/name              # run setup and checks the way a donor's machine will
 ```
 
 Clients read the manifest from the default branch before every unit of work, so an edit takes effect on the next unit and deleting the file opts the project out.
@@ -33,7 +34,7 @@ agents = []
 instructions = """
 Keep changes minimal. Match the existing code style.
 """
-setup = ["cargo fetch"]
+setup = ["cargo fetch --locked"]
 check = ["cargo test", "cargo clippy -- -D warnings"]
 network = ["crates.io", "static.crates.io", "index.crates.io"]
 
@@ -87,13 +88,28 @@ What the agent is told and what it must do. All keys are optional.
 | Key | Stage | Meaning |
 | --- | --- | --- |
 | `instructions` | | Guidance passed to the agent with every unit. Up to 8000 characters. If your project has a convention for pull request titles, state it here: the agent then proposes a title that follows it. Otherwise titles read `Fix #7: <issue title>`. |
-| `setup` | pre-work | Commands that prepare a fresh checkout, run in order before the task. If one fails the agent reports `blocked` and the attempt is abandoned. |
+| `setup` | pre-work | Commands that download and install what the build needs, run in order in a fresh checkout. This is the only step with a network. If one fails, the attempt is abandoned before the agent starts. |
 | `check` | post-work | Commands that must pass. For a fix, the agent must report each one as passing or no pull request is opened. For a review, the outcomes are listed with the findings. |
-| `network` | | Domains the build and tests need. A donor only grants those on their own allowlist, which by default is the common package registries. |
+| `network` | | Hosts `setup` downloads from, such as `crates.io`. HTTPS only. A donor only grants those on their own allowlist, which by default is the common package registries. |
 
-Setup and check commands run inside the agent's sandbox on the donor's machine: writes are confined to the checkout and the network to the granted domains. They are single-line shell commands.
+All of these are single-line shell commands, and they only ever run inside a sandbox on the donor's machine.
 
-For a fix, the donor's client then runs the `check` commands again itself, in its own sandbox with the network off, and opens no pull request unless they pass. The pull request says whether that happened: where a donor's machine has no sandbox the client can use, the outcomes are the agent's own report and the pull request says so.
+### How setup and checks run
+
+1. **Fetch.** The donor's client runs `setup` itself, with no agent present. The sandbox can write to the checkout and to a dependency cache kept for your project, and can reach the granted `network` hosts and nothing else.
+2. **Work.** The agent runs with no network at all, against what `setup` fetched. The cache is read-only to it.
+3. **Rebuild.** For a fix, the client deletes everything git does not track (build output, installed dependencies), runs `setup` again with no network, then runs every `check`. No pull request is opened unless they pass.
+
+What that asks of your manifest:
+
+- **Everything downloaded is downloaded in `setup`.** A check that fetches on first use (`cargo test` with nothing fetched, `npm test` with no `node_modules`) fails. Fetch explicitly: `cargo fetch --locked`, `npm ci`, `mix deps.get`.
+- **`setup` works a second time with no network.** After a fetch, the common tools install from their cache. Clank points them at it (`CARGO_HOME`, `npm_config_cache`, `HEX_HOME`, `PIP_CACHE_DIR`, `GOMODCACHE`, `NUGET_PACKAGES`) and sets their offline switches.
+- **List every host.** A git dependency needs `github.com`, which is not on a donor's default allowlist, so fewer donors can work on a project that needs it.
+- **Tests that connect to a local server** work on Linux donors. On macOS they need the donor to set `sandbox.loopback`, which is off by default.
+
+`clank manifest try owner/name` runs steps 1 and 3 on your own machine and reports each command, including any host that was refused. Add `--manifest path/to/clank.toml` to try a manifest before committing it. It runs no agent and posts nothing.
+
+Where a donor's machine has no sandbox the client can use (Windows, or Linux without bubblewrap), the agent runs `setup` inside its own sandbox with the granted hosts reachable, nothing is rebuilt, and the pull request says the check outcomes are the agent's own report.
 
 ### `[paths]`
 
@@ -126,7 +142,7 @@ Before a pull request is proposed, the client checks the change itself, from git
 - no binary file, symlink or submodule added
 - no more than `max_diff_lines` changed
 - every `check` command reported as passing by the agent
-- every `check` command passing again when the client re-runs it, where it can
+- every `check` command passing again when the client rebuilds the change from clean, where it can
 
 Failing any of these abandons the attempt and releases the claim.
 

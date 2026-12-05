@@ -5,7 +5,10 @@
 //! project's commands too, and those are code from the internet.
 //!
 //! Inside the sandbox a command can write only to the checkout and a scratch
-//! directory, cannot read the donor's credentials, and has no network. On
+//! directory, cannot read the donor's credentials, and has no network. The
+//! one exception is while dependencies are fetched: then the dependency
+//! cache is writable too, and the sandbox can reach clank's own proxy, which
+//! passes traffic to the allowed package registries and nothing else. On
 //! macOS this is Seatbelt (`sandbox-exec`); on Linux, bubblewrap (`bwrap`).
 //! Where neither is available there is no sandbox, and clank does not run
 //! project commands at all.
@@ -16,6 +19,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+
+use crate::proxy::{Endpoint, RELAY_PORT};
 
 /// Environment a sandboxed command gets. Everything else is dropped.
 const ENV_ALLOW: [&str; 14] = [
@@ -37,8 +42,16 @@ const ENV_ALLOW: [&str; 14] = [
 
 /// Tell common build tools not to try the network, so they fail fast with a
 /// clear message when something was not fetched beforehand.
-const OFFLINE_HINTS: [(&str, &str); 4] =
-    [("CARGO_NET_OFFLINE", "true"), ("npm_config_offline", "true"), ("PIP_NO_INDEX", "1"), ("GOPROXY", "off")];
+pub const OFFLINE_HINTS: [(&str, &str); 5] = [
+    ("CARGO_NET_OFFLINE", "true"),
+    ("npm_config_offline", "true"),
+    ("PIP_NO_INDEX", "1"),
+    ("GOPROXY", "off"),
+    ("HEX_OFFLINE", "1"),
+];
+
+/// The names build tools read a proxy from.
+const PROXY_VARS: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
 
 pub struct Sandbox {
     /// The checkout: the one place a command may write.
@@ -47,6 +60,16 @@ pub struct Sandbox {
     scratch: PathBuf,
     /// Paths the command may not read.
     deny_read: Vec<PathBuf>,
+    /// Further directories the command may write.
+    writable: Vec<PathBuf>,
+    /// Extra environment, such as where the dependency cache is.
+    env: Vec<(String, String)>,
+    /// The proxy the command may reach, if any. Without one there is no network.
+    proxy: Option<Endpoint>,
+    /// Whether commands may connect to this machine's loopback interface.
+    loopback: bool,
+    /// The clank executable, which relays to the proxy from inside a Linux sandbox.
+    helper: Option<PathBuf>,
 }
 
 /// What happened when a command ran.
@@ -77,7 +100,45 @@ impl Sandbox {
             tree: tree.canonicalize().with_context(|| format!("no checkout at {}", tree.display()))?,
             scratch: scratch.canonicalize()?,
             deny_read: deny_read.iter().filter_map(|p| expand(p)).collect(),
+            writable: Vec::new(),
+            env: Vec::new(),
+            proxy: None,
+            loopback: false,
+            helper: None,
         })
+    }
+
+    /// Also let commands write to `dir`, which is created if needed.
+    pub fn writable(mut self, dir: &Path) -> Result<Sandbox> {
+        std::fs::create_dir_all(dir)?;
+        self.writable.push(dir.canonicalize()?);
+        Ok(self)
+    }
+
+    /// Let commands connect to the loopback interface. On Linux the sandbox
+    /// has a loopback of its own, so this changes nothing there. On macOS it
+    /// is this machine's, with whatever else is listening on it.
+    pub fn loopback(mut self, allow: bool) -> Sandbox {
+        self.loopback = allow;
+        self
+    }
+
+    /// Add to the environment commands run with.
+    pub fn env(mut self, vars: &[(String, String)]) -> Sandbox {
+        self.env.extend(vars.iter().cloned());
+        self
+    }
+
+    /// Let commands reach `proxy` and nothing else. On Linux `helper`, the
+    /// clank executable, is needed to carry the traffic out of the sandbox.
+    pub fn through(mut self, proxy: &Endpoint, helper: Option<&Path>) -> Sandbox {
+        self.proxy = Some(proxy.clone());
+        self.helper = helper.map(Path::to_path_buf);
+        self
+    }
+
+    fn writable_dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        [&self.tree, &self.scratch].into_iter().chain(&self.writable)
     }
 
     /// The Seatbelt profile. Later rules win, so this allows by default and
@@ -85,10 +146,23 @@ impl Sandbox {
     /// of the denied paths.
     fn seatbelt_profile(&self) -> String {
         let mut p = String::from("(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n");
+        // Listening on the loopback interface reaches nothing, and some tools
+        // need it: Mix takes its build lock by binding a port. Connecting to
+        // a loopback port is denied unless the donor allows it, because that
+        // reaches whatever else this machine is serving.
+        p.push_str(
+            "(allow network-bind (local ip \"localhost:*\"))\n(allow network-inbound (local ip \"localhost:*\"))\n",
+        );
+        if self.loopback {
+            p.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
+        }
+        if let Some(Endpoint::Tcp(port)) = &self.proxy {
+            p.push_str(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n"));
+        }
+        let dirs: Vec<String> = self.writable_dirs().map(|d| format!("(subpath {})", quoted(d))).collect();
         p.push_str(&format!(
-            "(allow file-write* (subpath {}) (subpath {}) (literal \"/dev/null\") (literal \"/dev/tty\") (subpath \"/dev/fd\"))\n",
-            quoted(&self.tree),
-            quoted(&self.scratch)
+            "(allow file-write* {} (literal \"/dev/null\") (literal \"/dev/tty\") (subpath \"/dev/fd\"))\n",
+            dirs.join(" ")
         ));
         for path in &self.deny_read {
             // Deny both the name as given and what it resolves to.
@@ -114,7 +188,7 @@ impl Sandbox {
         // would make writes "succeed" into a filesystem that is thrown away.
         let mut args: Vec<String> =
             ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"].iter().map(|a| a.to_string()).collect();
-        for dir in [&self.tree, &self.scratch] {
+        for dir in self.writable_dirs() {
             args.extend(["--bind".to_string(), s(dir), s(dir)]);
         }
         for path in self.deny_read.iter().filter(|p| p.exists()) {
@@ -142,6 +216,15 @@ impl Sandbox {
         } else {
             bail!("clank has no sandbox on this platform");
         };
+        // A Linux sandbox has a network namespace of its own, so the proxy is
+        // reached through a relay that clank runs inside it.
+        let relayed = cfg!(target_os = "linux") && self.proxy.is_some();
+        if relayed {
+            let (Some(Endpoint::Unix(socket)), Some(helper)) = (&self.proxy, &self.helper) else {
+                bail!("the sandbox needs the clank executable and a socket to reach the proxy");
+            };
+            cmd.arg(helper).arg("sandbox-relay").arg(socket).arg("--");
+        }
         cmd.args(["sh", "-c", script]).current_dir(&self.tree);
         cmd.env_clear();
         for key in ENV_ALLOW {
@@ -150,7 +233,21 @@ impl Sandbox {
             }
         }
         cmd.env("TMPDIR", &self.scratch);
-        cmd.envs(OFFLINE_HINTS);
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
+        match &self.proxy {
+            None => {
+                cmd.envs(OFFLINE_HINTS);
+            }
+            Some(endpoint) => {
+                let port = match endpoint {
+                    Endpoint::Tcp(port) if !relayed => *port,
+                    _ => RELAY_PORT,
+                };
+                for var in PROXY_VARS {
+                    cmd.env(var, format!("http://127.0.0.1:{port}"));
+                }
+            }
+        }
         Ok(cmd)
     }
 

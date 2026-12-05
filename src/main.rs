@@ -122,6 +122,13 @@ enum Cmd {
         /// bash, zsh, fish, elvish or powershell [default: your $SHELL]
         shell: Option<String>,
     },
+    /// Inside a Linux sandbox: carry traffic to clank's proxy, then run a command
+    #[command(hide = true)]
+    SandboxRelay {
+        socket: PathBuf,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -183,6 +190,18 @@ enum ManifestCmd {
         #[arg(value_hint = ValueHint::FilePath)]
         target: Option<String>,
     },
+    /// Run a project's setup and checks the way a donor's machine will
+    ///
+    /// Clones `owner/name`, fetches dependencies through the allowlist, then
+    /// builds from clean and runs every check with the network off. Nothing
+    /// is posted and no agent runs, so it spends no subscription.
+    Try {
+        /// The project, as owner/name
+        repo: String,
+        /// Use this manifest file instead of the one on the default branch
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        manifest: Option<PathBuf>,
+    },
 }
 
 fn main() {
@@ -208,6 +227,12 @@ fn real_main() -> Result<()> {
     // before anything is printed.
     CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
+    if let Some(Cmd::SandboxRelay { socket, argv }) = &cli.cmd {
+        return sandbox_relay(socket, argv);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        clankathome::deps::set_helper(&exe);
+    }
     let home = config::clank_home(cli.home)?;
     let Some(command) = cli.cmd else {
         overview();
@@ -222,12 +247,13 @@ fn real_main() -> Result<()> {
         Cmd::Daemon { port, dry_run } => daemon_cmd(&home, port, dry_run),
         Cmd::Up { dry_run, no_open, ui_port } => up_cmd(&home, dry_run, no_open, ui_port),
         Cmd::Outbox { cmd } => outbox_cmd(&home, cmd.unwrap_or(OutboxCmd::List { all: false })),
-        Cmd::Manifest { cmd } => manifest_cmd(cmd),
+        Cmd::Manifest { cmd } => manifest_cmd(&home, cmd),
         Cmd::Demo { agent, model, keep, into } => demo_cmd(agent, model, keep, into),
         Cmd::Pause { duration } => pause_cmd(&home, duration),
         Cmd::Resume => resume_cmd(&home),
         Cmd::Clean { all } => clean(&home, all),
         Cmd::Completions { shell } => completions(shell),
+        Cmd::SandboxRelay { .. } => unreachable!("handled before the home directory is resolved"),
     }
 }
 
@@ -1293,8 +1319,118 @@ fn outbox_cmd(home: &Path, action: OutboxCmd) -> Result<()> {
 
 // ------------------------------------------------------------------ manifest
 
-fn manifest_cmd(action: ManifestCmd) -> Result<()> {
+#[cfg(unix)]
+fn sandbox_relay(socket: &Path, argv: &[String]) -> Result<()> {
+    std::process::exit(clankathome::proxy::relay_and_run(socket, argv)?)
+}
+
+#[cfg(not(unix))]
+fn sandbox_relay(_socket: &Path, _argv: &[String]) -> Result<()> {
+    bail!("clank has no sandbox on this platform")
+}
+
+/// `clank manifest try`: prove that a project builds and checks under the
+/// same conditions a unit of work gets, without an agent.
+fn manifest_try(home: &Path, repo: &str, manifest_file: Option<PathBuf>) -> Result<()> {
+    use clankathome::deps::{self, Dirs, Prepared};
+    use clankathome::git::Workspace;
+
+    let repo: RepoId = repo.parse().with_context(|| format!("`{repo}` is not an owner/name"))?;
+    let sandbox_cfg = match Config::load(&home.join("config.toml")) {
+        Ok(cfg) => cfg.sandbox,
+        Err(_) => config::SandboxCfg::default(),
+    };
+    ui::header(Face::Busy, &["manifest", "try"]);
+
+    let spin = Spinner::quiet("  ", &format!("cloning {repo}"));
+    let info = Gh.repo(&repo)?;
+    let ws = Workspace::prepare(&home.join("work"), &repo, &Gh.git_url(&repo))?;
+    ws.checkout_fresh("clank/scratch", &format!("origin/{}", info.default_branch))?;
+    spin.finish();
+    let (source, text) = match &manifest_file {
+        Some(path) => (path.display().to_string(), std::fs::read_to_string(path)?),
+        None => {
+            let path = MANIFEST_PATHS
+                .iter()
+                .find(|p| ws.tree.join(p).is_file())
+                .with_context(|| format!("{repo} has no manifest (pass one with --manifest)"))?;
+            (format!("{repo}:{path}"), std::fs::read_to_string(ws.tree.join(path))?)
+        }
+    };
+    let m = Manifest::parse(&text).with_context(|| source.clone())?;
+    println!("  {}", ui::ok(&format!("cloned {} {}", ui::bold(&repo.to_string()), ui::dim(&format!("· {source}")))));
+
+    let dirs = Dirs::beside(&ws.tree);
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let log = home.join("logs").join(format!("try-{}-{stamp}.log", repo.name));
+    let (permitted, dropped) = sandbox_cfg.permitted(&m.agent.network);
+
+    ui::section("fetch · network limited to the allowlist");
+    println!("  {}", ui::dim(&if permitted.is_empty() { "no hosts".to_string() } else { permitted.join(", ") }));
+    if !dropped.is_empty() {
+        println!(
+            "  {}",
+            ui::warn(&format!("not on your sandbox.allowed_domains, so not reachable: {}", dropped.join(", ")))
+        );
+    }
+    let started = std::time::Instant::now();
+    let spin = Spinner::quiet("  ", "running setup");
+    let prepared = deps::fetch(&sandbox_cfg, &m, &dirs, &log);
+    spin.finish();
+    match prepared {
+        Prepared::NoSandbox => bail!(
+            "this machine has no sandbox clank can use, so there is nothing to try (macOS has one built in; on Linux install bubblewrap)"
+        ),
+        Prepared::Failed(why) => {
+            println!("  {}", ui::fail(&why));
+            bail!("setup does not succeed in the sandbox");
+        }
+        Prepared::Ready if m.agent.setup.is_empty() => println!("  {}", ui::dim("no setup commands")),
+        Prepared::Ready => {
+            let took = ui::dim(&ui::duration(started.elapsed().as_secs()));
+            println!("  {}", ui::ok(&format!("{} {took}", ui::plural(m.agent.setup.len(), "command", "commands"))));
+        }
+    }
+
+    ui::section("build from clean · no network");
+    ws.clean_untracked()?;
+    let sandbox = dirs.rebuild(&sandbox_cfg).context("the sandbox stopped working")?;
+    let budget = std::time::Duration::from_secs(sandbox_cfg.verify_timeout_minutes.max(1) * 60);
+    let mut failed = 0;
+    for command in m.agent.setup.iter().chain(&m.agent.check) {
+        let spin = Spinner::quiet("  ", command);
+        let ran = sandbox.run(command, budget, &log)?;
+        spin.finish();
+        let took = ui::dim(&ui::duration(ran.duration.as_secs()));
+        if ran.ok {
+            println!("  {}", ui::ok(&format!("{command} {took}")));
+        } else {
+            failed += 1;
+            let why = if ran.timed_out { "timed out" } else { "failed" };
+            println!(
+                "  {}",
+                ui::fail(&format!(
+                    "{command} {}",
+                    ui::dim(&format!("{why} · {}", ui::duration(ran.duration.as_secs())))
+                ))
+            );
+        }
+    }
+    if m.agent.check.is_empty() {
+        println!("  {}", ui::dim("no check commands"));
+    }
+    println!();
+    ui::kv("output", &tilde(&log));
+    if failed > 0 {
+        bail!("{} did not pass in the sandbox", ui::plural(failed, "command", "commands"));
+    }
+    println!("\n  {}\n", ui::ok("a donor's machine can build and check this project"));
+    Ok(())
+}
+
+fn manifest_cmd(home: &Path, action: ManifestCmd) -> Result<()> {
     let target = match action {
+        ManifestCmd::Try { repo, manifest } => return manifest_try(home, &repo, manifest),
         ManifestCmd::Init => {
             // Raw TOML, so it can be redirected straight into a file.
             print!("{}", manifest::STARTER);

@@ -159,16 +159,27 @@ pub struct SandboxCfg {
     /// Domains a project may ask the sandbox to reach. A manifest's request
     /// is intersected with this list; anything else is dropped.
     pub allowed_domains: Vec<String>,
+    /// Domains allowed on top of `allowed_domains`, so one can be added
+    /// without restating the defaults.
+    pub extra_domains: Vec<String>,
+    /// Let a project's commands connect to the loopback interface, which
+    /// test suites that start a local server need. On macOS that is this
+    /// machine's loopback, so they could also reach anything else serving
+    /// on it; on Linux the sandbox has its own.
+    pub loopback: bool,
     /// Extra paths the agent's shell must not read.
     pub deny_read: Vec<String>,
     /// Re-run a project's checks in clank's own sandbox after the agent
     /// finishes, and refuse a fix whose checks do not pass there.
     pub verify: bool,
-    /// How long all of a project's checks may take when re-run.
+    /// How long all of a project's checks may take when re-run. This is a
+    /// build from clean, so allow for a full compile.
     pub verify_timeout_minutes: u64,
+    /// How long all of a project's setup commands may take.
+    pub setup_timeout_minutes: u64,
 }
 
-pub const DEFAULT_ALLOWED_DOMAINS: [&str; 10] = [
+pub const DEFAULT_ALLOWED_DOMAINS: [&str; 14] = [
     "crates.io",
     "static.crates.io",
     "index.crates.io",
@@ -179,6 +190,10 @@ pub const DEFAULT_ALLOWED_DOMAINS: [&str; 10] = [
     "sum.golang.org",
     "rubygems.org",
     "repo.maven.apache.org",
+    "hex.pm",
+    "repo.hex.pm",
+    "builds.hex.pm",
+    "api.nuget.org",
 ];
 
 pub const DEFAULT_DENY_READ: [&str; 10] = [
@@ -198,9 +213,12 @@ impl Default for SandboxCfg {
     fn default() -> Self {
         SandboxCfg {
             allowed_domains: DEFAULT_ALLOWED_DOMAINS.iter().map(|s| s.to_string()).collect(),
+            extra_domains: Vec::new(),
+            loopback: false,
             deny_read: Vec::new(),
             verify: true,
-            verify_timeout_minutes: 15,
+            verify_timeout_minutes: 30,
+            setup_timeout_minutes: 15,
         }
     }
 }
@@ -211,7 +229,7 @@ impl SandboxCfg {
         let mut allowed = Vec::new();
         let mut dropped = Vec::new();
         for d in requested {
-            if self.allowed_domains.iter().any(|a| a == d) {
+            if self.allowed_domains.iter().chain(&self.extra_domains).any(|a| a == d) {
                 allowed.push(d.clone());
             } else {
                 dropped.push(d.as_str());
@@ -363,10 +381,18 @@ require = false               # true: never donate when usage can't be read
 kinds = ["fix", "triage", "review"]
 
 [sandbox]
-# After the agent finishes a fix, re-run the project's checks in clank's own
-# sandbox (no network, writes confined to the checkout) and refuse the fix
-# unless they pass.
+# After the agent finishes a fix, rebuild it from clean in clank's own sandbox
+# (no network, writes confined to the checkout), re-run the project's checks,
+# and refuse the fix unless they pass.
 verify = true
+# A project's setup may download from the common package registries. To let
+# projects that ask for it reach other hosts while fetching, list them here.
+# The agent itself never gets a network.
+extra_domains = []            # e.g. ["github.com"] for git dependencies
+# Some test suites start a server and connect to it. On macOS, allowing that
+# also lets a project's commands reach anything else listening on this
+# machine (a development database, say). Linux needs no setting.
+loopback = false
 
 [projects]
 # Projects you choose. Each must have opted in with a clank.toml manifest.

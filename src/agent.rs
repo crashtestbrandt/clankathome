@@ -23,6 +23,9 @@ pub struct AgentRequest<'a> {
     pub workdir: &'a Path,
     /// Domains the sandbox may reach, already filtered by the donor's list.
     pub network: &'a [String],
+    /// Extra environment for the agent and the tools it drives, such as
+    /// where fetched dependencies are.
+    pub env: &'a [(String, String)],
     /// Transcript of the run, kept for the donor to inspect.
     pub log: &'a Path,
 }
@@ -55,6 +58,7 @@ pub fn build(cfg: &AgentCfg, sandbox: &SandboxCfg, home: &Path) -> Result<Box<dy
             common,
             max_turns: cfg.max_turns,
             deny_read: sandbox.deny_read_paths(),
+            loopback: sandbox.loopback,
             probe_dir: home.join("probe"),
         }),
         "codex" => Box::new(Codex { common }),
@@ -184,6 +188,7 @@ struct Claude {
     common: Common,
     max_turns: u32,
     deny_read: Vec<String>,
+    loopback: bool,
     probe_dir: PathBuf,
 }
 
@@ -269,7 +274,7 @@ impl Agent for Claude {
                 "enabled": true,
                 "autoAllowBashIfSandboxed": true,
                 "allowUnsandboxedCommands": false,
-                "network": { "allowedDomains": req.network },
+                "network": { "allowedDomains": req.network, "allowLocalBinding": self.loopback },
                 "filesystem": { "denyRead": self.deny_read },
             }
         });
@@ -287,6 +292,7 @@ impl Agent for Claude {
             cmd.args(["--model", m]);
         }
         cmd.current_dir(req.workdir);
+        cmd.envs(req.env.iter().map(|(k, v)| (k, v)));
         self.collect(cmd, req.prompt, self.common.timeout, req.log)
     }
 
@@ -393,8 +399,9 @@ impl Agent for Codex {
         let _ = std::fs::remove_file(&last);
         let mut cmd = self.common.command("codex");
         // workspace-write confines writes to the work tree and keeps the
-        // network off. Codex's sandbox has no per-domain allowlist, so builds
-        // that need to download dependencies will fail under this adapter.
+        // network off. Dependencies are fetched by clank beforehand; where
+        // clank has no sandbox to do that, builds that need to download
+        // will fail under this adapter.
         cmd.args(["exec", "--json", "--color", "never", "--sandbox", "workspace-write"]);
         // Skip the donor's config (MCP servers, profiles) and any exec rules.
         cmd.args(["--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]);
@@ -403,6 +410,7 @@ impl Agent for Codex {
             cmd.args(["-m", m]);
         }
         cmd.arg("-").current_dir(req.workdir);
+        cmd.envs(req.env.iter().map(|(k, v)| (k, v)));
 
         let out = run_process(cmd, req.prompt, self.common.timeout, req.log, |_| {})?;
         let final_text = std::fs::read_to_string(&last).unwrap_or_default();
@@ -449,6 +457,7 @@ impl Agent for CommandAgent {
     fn run(&self, req: &AgentRequest) -> Result<AgentRun> {
         let mut cmd = self.common.command(&self.argv[0]);
         cmd.args(&self.argv[1..]).current_dir(req.workdir);
+        cmd.envs(req.env.iter().map(|(k, v)| (k, v)));
         cmd.env("CLANK_NETWORK", req.network.join(","));
         let mut lines = Vec::new();
         let out = run_process(cmd, req.prompt, self.common.timeout, req.log, |l| lines.push(l.to_string()))?;

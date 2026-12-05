@@ -26,7 +26,7 @@ Today clank is mostly one serial loop around the agent. Orchestration makes clan
 
 **A web interface for scheduling and monitoring.** Optional, served locally, built in Phoenix LiveView. It is the same application as the hosted coordinator, running in a local mode, so the dashboards are written once. It does three jobs: review the outbox (diff, pull request text and check results side by side, then approve), watch a unit move through its phases, and edit windows, budgets and per-project settings. Because it can post under the donor's GitHub identity, it binds to loopback only, requires a session token, and rejects requests with a foreign `Host`.
 
-**A sandbox clank owns.** *Started.* Clank now has its own sandbox (Seatbelt on macOS, bubblewrap on Linux) and uses it to re-run a project's checks after the agent finishes, refusing a fix that does not pass there. Still to do: run `setup` and a baseline in it before the agent starts, so every stage of a unit is a step clank runs itself; and rebuild from clean so a poisoned build cache cannot fake a pass.
+**A sandbox clank owns.** *Done.* Clank has its own sandbox (Seatbelt on macOS, bubblewrap on Linux). It runs a project's `setup` there before the agent starts, and after a fix it rebuilds the change from clean and runs the checks. Still to do: a baseline run before the agent starts, so a check that already fails on the default branch is not held against the fix.
 
 **Units that survive.** A unit's state is persisted at each stage, so a laptop going to sleep resumes the work on waking. Today the claim is released and the work is lost.
 
@@ -42,17 +42,21 @@ Not planned here: running units in parallel. The subscription's rate limit is th
 
 ## 2. Dependency management
 
-Getting a stranger's project to build inside a sandbox is the practical limit on which projects clank can help. Today a project's setup must download its dependencies with the agent present and the network open to package registries, and under Codex it cannot download at all.
+Getting a stranger's project to build inside a sandbox is the practical limit on which projects clank can help.
 
-**Two phases.** Clank runs the project's fetch step in its own sandbox with the network on and no agent present. Then the agent works with the network off entirely, against the fetched dependencies. The agent never has a network, which closes the remaining exfiltration path, and Codex works like Claude. Install scripts still execute during the fetch, so that phase runs sandboxed with no secrets in reach.
+**Two phases.** *Done.* Clank runs the project's `setup` in its own sandbox with no agent present, reaching only the allowed package registries through its own proxy. Then the agent works with the network off entirely, and the fix is rebuilt from clean with the network off. Codex needs no network allowlist of its own any more. Proven on Cargo and Mix projects; npm, pip, Go, NuGet and Bundler are wired and untried.
 
-**A cache per project.** Keyed by the lockfile's hash, mounted read-only for the agent, so each unit does not start by downloading the world.
+**A way to find out.** *Done.* `clank manifest try owner/name` runs the fetch and the rebuild for any project and reports each command and each refused host, so a maintainer can get a manifest right before a donor meets it.
 
-**Toolchains.** A project declares the versions it needs (in the manifest, or by pointing at the version file it already has) and clank provides them, so a donor does not need the right Node or Rust installed by hand.
+**A cache per project.** *Started.* Each project has a cache that persists between units, read-only to the agent. Still to do: key it by the lockfile's hash so a changed lockfile starts clean, bound its size, and share one download store between projects.
+
+**Loopback on macOS.** Test suites that start a server and connect to it work on Linux, where the sandbox has a loopback of its own. On macOS the only switch is all of the machine's loopback, which is off by default. A relay that gives each sandbox a private one would remove the trade.
+
+**Toolchains.** A project declares the versions it needs (in the manifest, or by pointing at the version file it already has) and clank provides them, so a donor does not need the right Node or Rust installed by hand. Today a donor without the toolchain fails the fetch.
 
 **Per-kind setup.** Separate `setup` and `check` for each kind of work: reproducing a bug rarely needs what a fix needs.
 
-This depends on the sandbox from part 1.
+**Plain HTTP and other protocols.** The proxy tunnels HTTPS only. Git over SSH and registries served over plain HTTP are refused.
 
 ## 3. Hosted coordination
 
@@ -61,7 +65,7 @@ Opt-in, for donors and for projects. Comment-based claims need no infrastructure
 **What it owns.**
 
 - **Assignment by lease.** Hand out units, expire them when a donor disappears, reassign. No claim comments and no races. Leases live in Postgres; processes only watch the clock.
-- **Credit.** Per-donor and per-team statistics, in the Folding@Home tradition: units run, results merged, hours donated.
+- **Credit.** Per-donor and per-team statistics, in the [Folding@Home](https://foldingathome.org) tradition: units run, results merged, hours donated.
 - **Reputation.** How often a donor's or an agent's results are merged, so a project can require a track record before accepting unattended work.
 - **A view for maintainers.** What is in flight on their project, what was donated, and a throttle.
 - **Abuse handling.** A way to stop sending work to, or accepting work from, bad actors.
