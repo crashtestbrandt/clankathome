@@ -1163,20 +1163,44 @@ fn daemon_cmd(home: &Path, port: u16, dry_run: bool) -> Result<()> {
     })
 }
 
-/// Where the web interface lives: `CLANK_HUB_DIR`, or the `hub/` directory
-/// of the checkout this binary was built from.
-fn hub_dir() -> Result<PathBuf> {
-    let dir = match std::env::var_os("CLANK_HUB_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("hub"),
-    };
-    if !dir.join("mix.exs").is_file() {
-        bail!(
-            "the web interface was not found at {} (set CLANK_HUB_DIR to a checkout's hub/ directory; `clank daemon` runs without it)",
-            tilde(&dir)
-        );
+/// A web interface clank can start.
+enum Hub {
+    /// A built release, started by this launcher. It needs nothing installed.
+    Packaged(PathBuf),
+    /// The source in a checkout, run with `mix`. It needs Elixir.
+    Source(PathBuf),
+}
+
+/// What kind of web interface is at `dir`, if any.
+fn hub_at(dir: &Path) -> Option<Hub> {
+    let launcher = dir.join("bin").join(if cfg!(windows) { "clank_hub.bat" } else { "clank_hub" });
+    if launcher.is_file() {
+        Some(Hub::Packaged(launcher))
+    } else if dir.join("mix.exs").is_file() {
+        Some(Hub::Source(dir.to_path_buf()))
+    } else {
+        None
     }
-    Ok(dir)
+}
+
+/// Find the web interface: where `CLANK_HUB_DIR` says, else the `hub`
+/// directory beside this executable (how a download is laid out), else the
+/// `hub/` directory of the checkout this binary was built from.
+fn find_hub() -> Result<Hub> {
+    if let Some(dir) = std::env::var_os("CLANK_HUB_DIR").map(PathBuf::from) {
+        return hub_at(&dir).with_context(|| format!("CLANK_HUB_DIR is {}, which holds no web interface", tilde(&dir)));
+    }
+    // Resolve links first: a download is often linked into a bin directory.
+    let beside = std::env::current_exe().and_then(|exe| exe.canonicalize()).ok().and_then(|exe| {
+        let dir = exe.parent()?;
+        hub_at(&dir.join("hub"))
+    });
+    if let Some(hub) = beside {
+        return Ok(hub);
+    }
+    hub_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("hub")).context(
+        "the web interface was not found beside this executable (downloads from the releases page include it; or set CLANK_HUB_DIR; `clank daemon` runs without it)",
+    )
 }
 
 fn open_in_browser(url: &str) -> bool {
@@ -1204,17 +1228,19 @@ fn up_cmd(home: &Path, dry_run: bool, no_open: bool, ui_port: u16) -> Result<()>
         // First run: do not make someone read an error to find `clank init`.
         init(home, false)?;
     }
-    let hub = hub_dir()?;
-    // Checked from inside hub/, where a version manager's pin for Elixir applies.
-    let has_mix = Command::new("mix").arg("--version").current_dir(&hub).output().is_ok_and(|o| o.status.success());
-    if !has_mix {
-        bail!("the web interface needs Elixir (`mix` was not found); `clank daemon` runs without it");
-    }
-    if !hub.join("deps").is_dir() || !hub.join("_build").is_dir() {
-        println!("  {}", ui::dim("first run: fetching and building the web interface (a minute or two)"));
-        let done = Command::new("mix").arg("setup").current_dir(&hub).stdout(Stdio::null()).status()?;
-        if !done.success() {
-            bail!("`mix setup` failed in {}", tilde(&hub));
+    let hub = find_hub()?;
+    if let Hub::Source(dir) = &hub {
+        // Checked from inside hub/, where a version manager's pin for Elixir applies.
+        let has_mix = Command::new("mix").arg("--version").current_dir(dir).output().is_ok_and(|o| o.status.success());
+        if !has_mix {
+            bail!("the web interface needs Elixir (`mix` was not found); `clank daemon` runs without it");
+        }
+        if !dir.join("deps").is_dir() || !dir.join("_build").is_dir() {
+            println!("  {}", ui::dim("first run: fetching and building the web interface (a minute or two)"));
+            let done = Command::new("mix").arg("setup").current_dir(dir).stdout(Stdio::null()).status()?;
+            if !done.success() {
+                bail!("`mix setup` failed in {}", tilde(dir));
+            }
         }
     }
 
@@ -1224,9 +1250,26 @@ fn up_cmd(home: &Path, dry_run: bool, no_open: bool, ui_port: u16) -> Result<()>
     let url = format!("http://127.0.0.1:{ui_port}/?token={token}");
     std::fs::create_dir_all(home.join("logs"))?;
     let log = std::fs::File::create(home.join("logs").join("hub.log"))?;
-    let mut child = Command::new("mix")
-        .args(["phx.server"])
-        .current_dir(&hub)
+    let mut launch = match &hub {
+        // A packaged interface carries its own runtime. It is told to serve,
+        // to stay off the network as an Erlang node, and to keep its scratch
+        // files in the clank home, since its own directory may be read-only.
+        Hub::Packaged(launcher) => {
+            let mut c = Command::new(launcher);
+            c.arg("start")
+                .env("PHX_SERVER", "true")
+                .env("RELEASE_DISTRIBUTION", "none")
+                .env("RELEASE_TMP", home.join("hub-tmp"))
+                .current_dir(home);
+            c
+        }
+        Hub::Source(dir) => {
+            let mut c = Command::new("mix");
+            c.arg("phx.server").current_dir(dir);
+            c
+        }
+    };
+    let mut child = launch
         .env("CLANK_HOME", home)
         .env("CLANK_HUB_PORT", ui_port.to_string())
         .env("CLANK_HUB_TOKEN", &token)

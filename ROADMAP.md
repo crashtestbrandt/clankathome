@@ -2,9 +2,9 @@
 
 Where clank@home is, and where it is going. Three things stand between today's client and one that is useful at scale: **local orchestration**, **dependency management**, and **hosted coordination**. They are built in that order, because each rests on the one before.
 
-## Today: v0.1
+## Today: v0.2
 
-A donor client, in Rust, that coordinates through GitHub itself.
+A donor client, in Rust, that coordinates through GitHub itself, with a local web interface.
 
 - Three kinds of work: fix a labeled issue, reproduce a labeled bug report, review a labeled pull request
 - Project manifests (`clank.toml`), curated registries, and discovery by GitHub topic
@@ -13,6 +13,9 @@ A donor client, in Rust, that coordinates through GitHub itself.
 - Claims and results as marked GitHub comments, so no server is needed
 - An outbox with three levels of supervision: `dry-run`, `queue`, `auto`
 - Per-project overrides, pause and resume, recovery from interrupted runs, cleanup
+- A sandbox of clank's own: dependencies fetched with no agent present, the agent offline, and every fix rebuilt from clean
+- Several subscriptions at once, each with its own usage, sharing one set of caps
+- A daemon with a local API, and a web interface that ships inside the download
 
 ## First: prove it on a live project
 
@@ -34,7 +37,7 @@ Today clank is mostly one serial loop around the agent. Orchestration makes clan
 
 **Following work after it is posted.** Notice review comments and failing CI on pull requests clank opened and offer a follow-up unit; record whether each result was merged, closed or ignored; delete merged branches.
 
-**One command, no toolchain.** `clank up` starts the daemon and the interface together, but runs the interface from source, which needs Elixir. Releases should carry the interface prebuilt for each platform, fetched and checksum-verified on first use.
+**One command, no toolchain.** *Done.* Each release archive carries the web interface prebuilt, with its own Erlang runtime, beside `clank`, and `clank up` starts it. Still to do: an installer or a Homebrew tap so nobody unpacks an archive by hand, and builds for Intel Macs and arm64 Linux.
 
 **Running in the background.** `clank service install` for launchd and systemd, and a desktop notification when work is waiting or a claim is about to lapse.
 
