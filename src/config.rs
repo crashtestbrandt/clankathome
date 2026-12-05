@@ -80,6 +80,9 @@ pub struct ProjectOverride {
 pub struct AgentCfg {
     /// `claude`, `codex`, or `command`.
     pub kind: String,
+    /// The model to ask the agent CLI for. Unset means clank's default for
+    /// that agent, the tier below its most capable. `"cli"` means whatever
+    /// the CLI itself would pick.
     pub model: Option<String>,
     pub timeout_minutes: u64,
     pub max_turns: u32,
@@ -88,6 +91,31 @@ pub struct AgentCfg {
     pub command: Vec<String>,
     /// Extra environment variables to pass through to the agent.
     pub env_passthrough: Vec<String>,
+}
+
+/// The model clank asks for when the config names none: one tier below the
+/// agent's most capable. Donated work is mostly small and well-scoped, and
+/// the top tier spends an allowance fastest.
+///
+/// Claude Code's `opus` alias follows new releases. Codex has no alias, so
+/// its entry is a model name and has to be revised when the lineup changes.
+pub fn default_model(agent_kind: &str) -> Option<&'static str> {
+    match agent_kind {
+        "claude" => Some("opus"),
+        "codex" => Some("gpt-6.2-sol"),
+        _ => None,
+    }
+}
+
+impl AgentCfg {
+    /// The model to pass to the agent CLI, or `None` to pass nothing.
+    pub fn resolved_model(&self) -> Option<String> {
+        match self.model.as_deref() {
+            Some("cli") => None,
+            Some(m) => Some(m.to_string()),
+            None => default_model(&self.kind).map(str::to_string),
+        }
+    }
 }
 
 impl Default for AgentCfg {
@@ -358,7 +386,8 @@ mode = "dry-run"
 
 [agent]
 kind = "{agent_kind}"             # "claude", "codex", or "command"
-# model = "sonnet"            # leave unset to use the CLI's default
+# model = "sonnet"            # unset: one tier below the agent's best (claude: opus,
+                              # codex: gpt-6.2-sol). "cli": the CLI's own default.
 timeout_minutes = 30
 
 [budget]
@@ -421,6 +450,20 @@ min_stars = 10
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_model_is_one_tier_below_the_best() {
+        let mut agent = AgentCfg::default();
+        assert_eq!(agent.resolved_model().as_deref(), Some("opus"));
+        agent.kind = "codex".into();
+        assert_eq!(agent.resolved_model().as_deref(), Some("gpt-6.2-sol"));
+        agent.model = Some("gpt-6-luna".into());
+        assert_eq!(agent.resolved_model().as_deref(), Some("gpt-6-luna"), "a named model wins");
+        agent.model = Some("cli".into());
+        assert_eq!(agent.resolved_model(), None, "`cli` leaves the choice to the CLI");
+        agent = AgentCfg { kind: "command".into(), ..AgentCfg::default() };
+        assert_eq!(agent.resolved_model(), None);
+    }
 
     #[test]
     fn starter_config_parses_and_defaults_to_dry_run() {
