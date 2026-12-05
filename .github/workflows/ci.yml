@@ -46,6 +46,54 @@ jobs:
           CLANK_REQUIRE_SANDBOX: "1"
         run: cargo test --locked
 
+  # The download, built and started the way the release workflow does it,
+  # so a broken bundle is found on a pull request and not on a tag.
+  package:
+    name: Package (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: Linux x86-64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - name: Windows x86-64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      # The web interface is built into the download. Hosted Linux and
+      # Windows runners get the pinned versions; macOS takes Homebrew's.
+      - name: Install Elixir
+        if: runner.os != 'macOS'
+        uses: erlef/setup-beam@v1
+        with:
+          version-file: hub/.tool-versions
+          version-type: strict
+      - name: Install Elixir (macOS)
+        if: runner.os == 'macOS'
+        run: brew install elixir
+      - name: Package
+        id: package
+        shell: bash
+        run: scripts/package.sh ${{ matrix.target }} "clank-ci-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: ${{ steps.package.outputs.archive }}
+          retention-days: 3
+          if-no-files-found: error
+
   hub:
     name: Web interface
     runs-on: ubuntu-latest

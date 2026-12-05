@@ -26,7 +26,9 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
           - name: Linux x86-64
-            os: ubuntu-latest
+            # The oldest hosted image: the bundled runtime links against system
+            # libraries, and newer distributions still carry these.
+            os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
           - name: Windows x86-64
             os: windows-latest
@@ -50,35 +52,24 @@ jobs:
           rustup default stable
           rustup target add ${{ matrix.target }}
 
-      - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+      # The web interface is built into the download. Hosted Linux and
+      # Windows runners get the pinned versions; macOS takes Homebrew's.
+      - name: Install Elixir
+        if: runner.os != 'macOS'
+        uses: erlef/setup-beam@v1
+        with:
+          version-file: hub/.tool-versions
+          version-type: strict
+      - name: Install Elixir (macOS)
+        if: runner.os == 'macOS'
+        run: brew install elixir
 
-      - name: Smoke test
-        shell: bash
-        run: target/${{ matrix.target }}/release/clank --version
-
+      # Builds clank and the interface, starts the packaged interface once,
+      # and writes the archive with its checksum.
       - name: Package
         id: package
         shell: bash
-        run: |
-          name="clank-$GITHUB_REF_NAME-${{ matrix.target }}"
-          mkdir "$name"
-          cp README.md ROADMAP.md LICENSE LICENSE-APACHE LICENSE-MIT "$name/"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cp "target/${{ matrix.target }}/release/clank.exe" "$name/"
-            7z a "$name.zip" "$name" > /dev/null
-            archive="$name.zip"
-          else
-            cp "target/${{ matrix.target }}/release/clank" "$name/"
-            tar -czf "$name.tar.gz" "$name"
-            archive="$name.tar.gz"
-          fi
-          if command -v sha256sum > /dev/null; then
-            sha256sum "$archive" > "$archive.sha256"
-          else
-            shasum -a 256 "$archive" > "$archive.sha256"
-          fi
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+        run: scripts/package.sh ${{ matrix.target }} "clank-$GITHUB_REF_NAME-${{ matrix.target }}"
 
       - uses: actions/upload-artifact@v4
         with:
