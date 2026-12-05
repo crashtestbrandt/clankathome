@@ -285,8 +285,19 @@ mod tests {
         (head.lines().next().unwrap().to_string(), conn)
     }
 
+    /// Whether this process may listen on loopback and connect to itself.
+    /// Inside a sandbox, such as the one a donated unit runs in, it may not.
+    fn loopback_works() -> bool {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else { return false };
+        listener.local_addr().is_ok_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
+    }
+
     #[test]
     fn tunnels_to_allowed_hosts_and_refuses_the_rest() {
+        if !loopback_works() {
+            eprintln!("skipping: loopback is not available here");
+            return;
+        }
         let up = upstream();
         let proxy = Proxy::start(&[format!("127.0.0.1:{up}"), "crates.io".into()], None, None).unwrap();
         let Endpoint::Tcp(port) = *proxy.endpoint() else { panic!("expected a port") };
