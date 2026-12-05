@@ -49,7 +49,7 @@ pub trait Agent {
 
 pub fn build(cfg: &AgentCfg, sandbox: &SandboxCfg, home: &Path) -> Result<Box<dyn Agent>> {
     let common = Common {
-        model: cfg.model.clone(),
+        model: cfg.resolved_model(),
         timeout: Duration::from_secs(cfg.timeout_minutes * 60),
         env_passthrough: cfg.env_passthrough.clone(),
     };
