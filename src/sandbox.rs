@@ -16,6 +16,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -68,6 +69,9 @@ pub struct Sandbox {
     proxy: Option<Endpoint>,
     /// Whether commands may connect to this machine's loopback interface.
     loopback: bool,
+    /// Linux only: the sandbox shares the process list of whatever it runs
+    /// in, because a private one could not be mounted. Set by `probe`.
+    shared_proc: AtomicBool,
     /// The clank executable, which relays to the proxy from inside a Linux sandbox.
     helper: Option<PathBuf>,
 }
@@ -104,6 +108,7 @@ impl Sandbox {
             env: Vec::new(),
             proxy: None,
             loopback: false,
+            shared_proc: AtomicBool::new(false),
             helper: None,
         })
     }
@@ -186,8 +191,13 @@ impl Sandbox {
         // top. /tmp is deliberately left read-only like everything else:
         // commands get the scratch directory as TMPDIR, and a private /tmp
         // would make writes "succeed" into a filesystem that is thrown away.
-        let mut args: Vec<String> =
-            ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"].iter().map(|a| a.to_string()).collect();
+        let mut args: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev"].iter().map(|a| a.to_string()).collect();
+        // A process list of its own, so a command sees only what it started.
+        // Inside a container that mount is refused; the command then sees the
+        // container's list, which the read-only bind of `/` already carries.
+        if !self.shared_proc.load(Ordering::Relaxed) {
+            args.extend(["--proc".to_string(), "/proc".to_string()]);
+        }
         for dir in self.writable_dirs() {
             args.extend(["--bind".to_string(), s(dir), s(dir)]);
         }
@@ -253,7 +263,32 @@ impl Sandbox {
 
     /// Whether the sandbox works here: it must run a command, and it must
     /// stop that command writing outside the checkout.
+    ///
+    /// On Linux inside a container, a private process list cannot be mounted.
+    /// The probe then settles for the container's, which is weaker: see
+    /// [`Sandbox::describe`].
     pub fn probe(&self) -> Result<()> {
+        match self.probe_once() {
+            Err(_) if cfg!(target_os = "linux") && !self.shared_proc.load(Ordering::Relaxed) => {
+                self.shared_proc.store(true, Ordering::Relaxed);
+                self.probe_once().inspect_err(|_| self.shared_proc.store(false, Ordering::Relaxed))
+            }
+            other => other,
+        }
+    }
+
+    /// What this sandbox is, for a person. Call after a successful `probe`.
+    pub fn describe(&self) -> String {
+        if cfg!(target_os = "macos") {
+            "Seatbelt".into()
+        } else if self.shared_proc.load(Ordering::Relaxed) {
+            "bubblewrap, inside a container: project commands can see this user's other processes".into()
+        } else {
+            "bubblewrap".into()
+        }
+    }
+
+    fn probe_once(&self) -> Result<()> {
         let canary =
             self.scratch.parent().unwrap_or(&self.scratch).join(format!(".clank-probe-{}", std::process::id()));
         let script = format!("echo x > {} 2>/dev/null; exit 0", quoted(&canary));
