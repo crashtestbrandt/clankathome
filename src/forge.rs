@@ -84,6 +84,10 @@ pub trait Forge {
     /// Public, unarchived repositories carrying a GitHub topic, most recently
     /// active first.
     fn search_topic(&self, topic: &str, min_stars: u32, limit: u32) -> Result<Vec<RepoId>>;
+    /// A link to a pull request, if there is one.
+    fn pull_url(&self, repo: &RepoId, number: u64) -> Option<String> {
+        self.web_url(repo, number).map(|u| u.replace("/issues/", "/pull/"))
+    }
     /// A link a person can open for an issue or pull request, if there is one.
     fn web_url(&self, repo: &RepoId, number: u64) -> Option<String> {
         Some(format!("https://github.com/{repo}/issues/{number}"))

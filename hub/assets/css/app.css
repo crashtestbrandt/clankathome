@@ -1,0 +1,516 @@
+/* clank@home hub. Every token here is documented in ../../STYLE.md.
+   Change a value in both places. */
+
+@import "tailwindcss" source(none);
+@import "phoenix-colocated/clank_hub/colocated.css";
+@source "../css";
+@source "../js";
+@source "../../lib/clank_hub_web";
+/* Required for Tailwind to automatically pick up changes in colocated CSS files in dev */
+@source "../../_build/dev/phoenix-colocated/clank_hub/*/";
+
+/* A Tailwind plugin that makes "hero-#{ICON}" classes available.
+   The heroicons installation itself is managed by your mix.exs */
+@plugin "../vendor/heroicons";
+
+/* daisyUI, with its built-in themes off: the two themes below are the only ones. */
+@plugin "daisyui/packages/bundle/daisyui" {
+  themes: false;
+}
+
+/* ── Dark theme (default) ──────────────────────────────────────────── *
+ *  Warm near-black surfaces. Ember is primary and accent; rose, the     *
+ *  other end of the brand gradient, is secondary.                       */
+@plugin "daisyui/packages/bundle/daisyui-theme" {
+  name: "dark";
+  default: true;
+  prefersdark: true;
+  color-scheme: "dark";
+  /* — Surfaces — */
+  --color-base-100: #100e08;          /* page */
+  --color-base-200: #0b0a08;          /* chrome: header */
+  --color-base-300: #2e2a21;          /* borders (warm, not grey) */
+  --color-base-content: #ece6d8;      /* text (warm off-white) */
+  /* — Brand — */
+  --color-primary: #ffb048;           /* Ember */
+  --color-primary-content: #1c1306;
+  --color-secondary: #f45494;         /* Rose */
+  --color-secondary-content: #1f0a12;
+  --color-accent: #ffb048;            /* Ember */
+  --color-accent-content: #1c1306;
+  --color-neutral: #6e6657;           /* warm grey */
+  --color-neutral-content: #ece6d8;
+  /* — Semantic — */
+  --color-info: #74a4ff;
+  --color-info-content: #0a1226;
+  --color-success: #65d193;
+  --color-success-content: #07190f;
+  --color-warning: #f2cc63;
+  --color-warning-content: #1e1704;
+  --color-error: #eb6272;
+  --color-error-content: #22070b;
+  /* — Geometry — */
+  --radius-selector: 0.25rem;
+  --radius-field: 0.25rem;
+  --radius-box: 0.5rem;
+  --size-selector: 0.21875rem;
+  --size-field: 0.21875rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* ── Light theme ───────────────────────────────────────────────────── *
+ *  Warm cream surfaces. Brand and semantic colours are the same hexes;  *
+ *  where one must be read against cream, the --ink-* tokens below        *
+ *  supply a deeper step.                                                */
+@plugin "daisyui/packages/bundle/daisyui-theme" {
+  name: "light";
+  default: false;
+  prefersdark: false;
+  color-scheme: "light";
+  /* — Surfaces — */
+  --color-base-100: #fffbf0;          /* page (cream) */
+  --color-base-200: #f6f1e4;          /* chrome: header */
+  --color-base-300: #ddd5c2;          /* borders */
+  --color-base-content: #1c1810;      /* text (warm near-black) */
+  /* — Brand — */
+  --color-primary: #ffb048;
+  --color-primary-content: #1c1306;
+  --color-secondary: #f45494;
+  --color-secondary-content: #1f0a12;
+  --color-accent: #ffb048;
+  --color-accent-content: #1c1306;
+  --color-neutral: #6e6657;
+  --color-neutral-content: #fffbf0;
+  /* — Semantic — */
+  --color-info: #74a4ff;
+  --color-info-content: #0a1226;
+  --color-success: #65d193;
+  --color-success-content: #07190f;
+  --color-warning: #f2cc63;
+  --color-warning-content: #1e1704;
+  --color-error: #eb6272;
+  --color-error-content: #22070b;
+  /* — Geometry — */
+  --radius-selector: 0.25rem;
+  --radius-field: 0.25rem;
+  --radius-box: 0.5rem;
+  --size-selector: 0.21875rem;
+  --size-field: 0.21875rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* Add variants based on LiveView classes */
+@custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
+@custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
+@custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
+
+/* Use the data attribute for dark mode */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+/* Make LiveView wrapper divs transparent for layout */
+[data-phx-session], [data-phx-teleported-src] { display: contents }
+
+/* ── Fonts: system stacks only. Nothing is downloaded. ─────────────── */
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono",
+    monospace;
+}
+
+/* ── Custom tokens ─────────────────────────────────────────────────── *
+ *  daisyUI gives three surface tiers. These add the rest. Dark values   *
+ *  sit on :root because dark is the default theme; [data-theme=light]   *
+ *  overrides them. The script in root.html.heex always sets an explicit *
+ *  data-theme, so no prefers-color-scheme rule is needed here.          */
+:root {
+  /* Brand gradient, ember → rose. Identical in both themes. */
+  --brand-ember: #ffb048;
+  --brand-rose: #f45494;
+  --brand-gradient: linear-gradient(90deg, var(--brand-ember), var(--brand-rose));
+
+  /* Surfaces */
+  --surface-card: #17140d;            /* cards, alternating rows */
+  --surface-field: #1e1a12;           /* inputs: lighter, recessed */
+  --surface-chrome: #0b0a08;          /* table headers, code gutters */
+
+  /* Ink: a colour meant to be read, or drawn as a mark, on the surface. */
+  --ink-accent: #ffb048;
+  --ink-success: #65d193;
+  --ink-warning: #f2cc63;
+  --ink-error: #eb6272;
+  --ink-info: #74a4ff;
+  --ink-muted: color-mix(in oklch, var(--color-base-content) 62%, transparent);
+
+  /* Work kinds */
+  --kind-fix: #f45494;                /* rose */
+  --kind-triage: #40d0c4;             /* teal */
+  --kind-review: #74a4ff;             /* blue */
+
+  --link-color: #74a4ff;
+
+  scrollbar-color: #6e6657 transparent;
+  scrollbar-width: thin;
+}
+
+[data-theme="light"] {
+  --surface-card: #f8f3e6;
+  --surface-field: #ffffff;
+  --surface-chrome: #f1ebdb;
+
+  --ink-accent: #a8610a;
+  --ink-success: #1f8a52;
+  --ink-warning: #94690a;
+  --ink-error: #c8364a;
+  --ink-info: #2f5fd0;
+
+  --kind-fix: #c2185b;
+  --kind-triage: #14a89c;
+  --kind-review: #3b6fd9;
+
+  --link-color: #2f5fd0;
+}
+
+/* ── Typography ────────────────────────────────────────────────────── */
+body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.714;                 /* 24px */
+}
+
+h1, h2, h3 {
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+code, pre, kbd, samp, .font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular { font-variant-numeric: tabular-nums; }
+
+/* ── Wordmark: "clank" in the gradient, "@home" in the text colour. ── */
+.wordmark {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 1rem;
+  letter-spacing: -0.01em;
+  color: var(--color-base-content);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.wordmark-clank {
+  background: var(--brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+[data-theme="light"] .wordmark-clank {
+  /* The gradient on cream is too pale to read; deepen both stops. */
+  background: linear-gradient(90deg, #d97f0c, #d92e78);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+/* A hairline of the gradient under the header. */
+.brand-rule {
+  height: 2px;
+  background: var(--brand-gradient);
+}
+
+/* ── Links ─────────────────────────────────────────────────────────── */
+a:not(.btn):not(.wordmark):not(.nav-link):not(.row-link):not([class*="alert"]) {
+  color: var(--link-color);
+}
+a:not(.btn):not(.wordmark):not(.nav-link):not(.row-link):not([class*="alert"]):hover {
+  text-decoration: underline;
+}
+
+/* ── Header navigation ─────────────────────────────────────────────── */
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--radius-field);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.nav-link:hover {
+  color: var(--color-base-content);
+  background: color-mix(in oklch, var(--color-base-content) 7%, transparent);
+}
+.nav-link-active,
+.nav-link-active:hover {
+  color: var(--color-base-content);
+  background: color-mix(in oklch, var(--color-primary) 16%, transparent);
+  box-shadow: inset 0 -2px 0 var(--color-primary);
+}
+.nav-count {
+  min-width: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 9999px;
+  font-size: 0.6875rem;
+  line-height: 1.25rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+}
+
+/* ── Inputs: recessed field surface, light border ──────────────────── */
+.input, .select, .textarea,
+input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]),
+select,
+textarea {
+  background-color: var(--surface-field);
+  border-width: 1px;
+  border-style: solid;
+  border-color: color-mix(in oklch, var(--color-base-content) 16%, transparent);
+}
+
+/* ── Cards ─────────────────────────────────────────────────────────── */
+.panel {
+  background: var(--surface-card);
+  border: 1px solid var(--color-base-300);
+  border-radius: var(--radius-box);
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem;
+  border-bottom: 1px solid var(--color-base-300);
+}
+.panel-body { padding: 1rem; }
+
+/* ── Tables ────────────────────────────────────────────────────────── */
+table thead th,
+.table thead th {
+  background-color: var(--surface-chrome);
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+/* ── Selection and focus ───────────────────────────────────────────── */
+::selection {
+  background: color-mix(in oklch, var(--color-primary) 30%, transparent);
+}
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* ── Text hierarchy utilities ──────────────────────────────────────── */
+.detail-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.section-label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.muted { color: var(--ink-muted); }
+.data-pill {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  background-color: color-mix(in oklch, var(--color-base-content) 8%, transparent);
+  padding: 0.0625rem 0.375rem;
+  border-radius: 0.25rem;
+}
+
+/* ── Tags: a coloured dot carries the meaning, the label stays in ink. ─ */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0 0.5rem;
+  border-radius: 9999px;
+  border: 1px solid var(--color-base-300);
+  font-size: 0.75rem;
+  line-height: 1.375rem;
+  white-space: nowrap;
+  color: var(--color-base-content);
+  background: color-mix(in oklch, var(--tag-color, transparent) 12%, transparent);
+  border-color: color-mix(in oklch, var(--tag-color, var(--color-base-300)) 45%, var(--color-base-300));
+}
+.tag::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--tag-color, var(--ink-muted));
+}
+.tag-fix { --tag-color: var(--kind-fix); }
+.tag-triage { --tag-color: var(--kind-triage); }
+.tag-review { --tag-color: var(--kind-review); }
+.tag-success { --tag-color: var(--ink-success); }
+.tag-warning { --tag-color: var(--ink-warning); }
+.tag-error { --tag-color: var(--ink-error); }
+.tag-info { --tag-color: var(--ink-info); }
+.tag-accent { --tag-color: var(--ink-accent); }
+
+/* A dot that breathes while a unit is running. */
+.live-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--ink-accent);
+  flex: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot { animation: live-pulse 1.6s ease-in-out infinite; }
+}
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* ── Meters: usage and budget bars ─────────────────────────────────── *
+ *  A thin track, a fill, and for usage windows a vertical pace marker   *
+ *  at the fraction of the window that has elapsed. Fill left of the     *
+ *  marker is usage that is behind pace: leftover.                       */
+.meter {
+  position: relative;
+  height: 0.5rem;
+  border-radius: 4px;
+  background: color-mix(in oklch, var(--color-base-content) 10%, transparent);
+}
+.meter-fill {
+  height: 100%;
+  min-width: 2px;
+  border-radius: 4px;
+  background: var(--meter-color, var(--ink-muted));
+  transition: width 300ms ease;
+}
+.meter-pace {
+  position: absolute;
+  top: -0.3125rem;
+  bottom: -0.3125rem;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--color-base-content);
+  /* A ring of the surface keeps the marker legible over the fill. */
+  box-shadow: 0 0 0 2px var(--surface-card);
+}
+.meter-success { --meter-color: var(--ink-success); }
+.meter-warning { --meter-color: var(--ink-warning); }
+.meter-error { --meter-color: var(--ink-error); }
+.meter-accent { --meter-color: var(--ink-accent); }
+
+/* ── Rendered Markdown (the text that will be posted) ──────────────── */
+.prose-post { overflow-wrap: anywhere; }
+.prose-post > * + * { margin-top: 0.75rem; }
+.prose-post h1, .prose-post h2, .prose-post h3,
+.prose-post h4, .prose-post h5, .prose-post h6 {
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 1.25rem;
+}
+.prose-post h1 { font-size: 1.25rem; }
+.prose-post h2 { font-size: 1.125rem; }
+.prose-post h3 { font-size: 1rem; }
+.prose-post ul { list-style: disc; padding-left: 1.25rem; }
+.prose-post ol { list-style: decimal; padding-left: 1.25rem; }
+.prose-post li + li { margin-top: 0.125rem; }
+.prose-post blockquote {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--color-base-300);
+  color: var(--ink-muted);
+}
+.prose-post code {
+  font-size: 0.8125rem;
+  padding: 0.0625rem 0.3rem;
+  border-radius: 0.25rem;
+  background: color-mix(in oklch, var(--color-base-content) 9%, transparent);
+}
+.prose-post pre {
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-field);
+  background: var(--surface-chrome);
+  border: 1px solid var(--color-base-300);
+  overflow-x: auto;
+  line-height: 1.5;
+}
+.prose-post pre code { padding: 0; background: none; }
+/* Raw HTML found in the source, shown as text rather than interpreted. */
+.prose-post pre.md-raw {
+  border-style: dashed;
+  border-color: color-mix(in oklch, var(--ink-warning) 60%, var(--color-base-300));
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+}
+.prose-post hr { border-color: var(--color-base-300); }
+.prose-post table { border-collapse: collapse; }
+.prose-post th, .prose-post td {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--color-base-300);
+  text-align: left;
+}
+
+/* ── Unified diff ──────────────────────────────────────────────────── *
+ *  Named udiff: daisyUI already has a .diff component (image compare).  */
+.udiff {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  overflow-x: auto;
+  background: var(--surface-chrome);
+  border-radius: 0 0 var(--radius-box) var(--radius-box);
+}
+.udiff-table { display: table; min-width: 100%; border-spacing: 0; }
+.udiff-line { display: table-row; }
+.udiff-num, .udiff-text { display: table-cell; padding: 0 0.5rem; }
+.udiff-num {
+  width: 1%;
+  min-width: 2.5rem;
+  text-align: right;
+  user-select: none;
+  color: color-mix(in oklch, var(--color-base-content) 38%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.udiff-text { white-space: pre; padding-right: 1rem; width: 100%; }
+.udiff-add { background: color-mix(in oklch, var(--ink-success) 16%, transparent); }
+.udiff-add .udiff-text { box-shadow: inset 2px 0 0 var(--ink-success); }
+.udiff-del { background: color-mix(in oklch, var(--ink-error) 16%, transparent); }
+.udiff-del .udiff-text { box-shadow: inset 2px 0 0 var(--ink-error); }
+.udiff-hunk { background: color-mix(in oklch, var(--ink-info) 12%, transparent); }
+.udiff-hunk .udiff-text { color: var(--ink-info); }
+.udiff-file .udiff-text { font-weight: 600; color: var(--ink-muted); }
+.udiff-note .udiff-text { font-style: italic; color: var(--ink-muted); }
+
+/* ── Command to copy (the daemon-not-running state) ────────────────── */
+.command {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--radius-field);
+  background: var(--surface-chrome);
+  border: 1px solid var(--color-base-300);
+  user-select: all;
+}
+.command::before {
+  content: "$ ";
+  color: var(--ink-accent);
+  user-select: none;
+}

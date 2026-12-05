@@ -48,7 +48,8 @@ Everything clank keeps is under one directory, `~/.clankathome` by default. Set 
 │       ├── tree/        the checkout the agent works in
 │       └── git/         the real git directory, outside the agent's reach
 ├── inflight.json        present only while a unit is being worked
-└── paused               present only while paused
+├── paused               present only while paused
+└── daemon.json          present only while `clank daemon` runs: its port and token
 ```
 
 An outbox id looks like `greeter-fix-7-l2dw`: repository, kind, item number and a short tag. Any unambiguous part of it works on the command line, and tab completion offers them.
@@ -86,7 +87,20 @@ Clank is meant to run in the background of a machine you also use, so it expects
 - **It tells you what is waiting.** `clank status` shows pending results and warns when a claim is within six hours of lapsing. A lapsed claim means another donor may take the item; if one delivers first, your copy is not posted.
 - **Catching up is one command.** `clank outbox` lists what was produced while you were away.
 
-Running as a login service and notifying you on the desktop are on the [roadmap](../ROADMAP.md). For now, run `clank run` in a terminal multiplexer or under your own service manager.
+## The daemon and the web interface
+
+`clank daemon` is `clank run` with a local API attached. It runs the same loop and additionally serves, on the loopback interface only, what a dashboard needs: status, the outbox, the schedule, and a live stream of events. The interface is specified in [`contracts/local-api.md`](../contracts/local-api.md).
+
+The web interface in `hub/` is a client of that API. It holds no state and no credentials: the daemon makes every GitHub call. It exists for three jobs that are awkward in a terminal: reading a diff beside the text that will be posted before approving it, watching a unit move through its phases, and editing the schedule.
+
+```sh
+clank daemon                  # terminal 1
+cd hub && mix phx.server      # terminal 2, then open the link it prints
+```
+
+Both protect themselves the same way: loopback only, a token per run, and requests with an unexpected `Host` header are refused, so a web page you visit cannot reach them.
+
+Running as a login service and notifying you on the desktop are on the [roadmap](../ROADMAP.md). For now, run the daemon in a terminal multiplexer or under your own service manager.
 
 ## Safety model
 
@@ -115,4 +129,4 @@ What remains is what the agent writes: the pull request or comment body. In `dry
 - **A custom command agent is not sandboxed by clank.** With `agent.kind = "command"` containment is your responsibility.
 - **Reads inside the sandbox are denied by list, not allowed by list.** A secret in a location clank does not know about is readable by the agent's shell, though with the network restricted it has nowhere to send it except its own output.
 - **An allowed package registry is still a network destination.** A subverted agent could, in principle, encode data in requests to one.
-- **Writing to GitHub has not been exercised against the live service.**
+- **Forking and review work have not been exercised against live GitHub.** Claims, pushes, pull requests and comments have, on this repository, where the donor is also the owner.
