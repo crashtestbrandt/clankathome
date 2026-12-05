@@ -183,7 +183,8 @@ What remains is what the agent writes: the pull request or comment body. In `dry
 - **On macOS, `sandbox.loopback = true` exposes local services.** It lets a project's commands, and the agent, connect to anything listening on your machine, not only the servers its own tests start. It is off by default, so test suites that need it fail there. With it off, Claude Code's sandbox also refuses to listen on a port, which Mix needs, so Elixir projects cannot be worked under Claude Code on macOS without it.
 - **Without a sandbox clank can use, the agent fetches.** On Windows, or Linux without bubblewrap, the agent runs setup with the allowed hosts reachable, as before.
 - **Triage and review results are not verified**; only fixes have checks to re-run.
-- **Clank's own sandbox is tested on macOS and Linux, by the test suite.** A whole unit has only been run on macOS.
+- **Clank's own sandbox is tested on macOS and Linux, by the test suite.** On Linux that includes a real `cargo fetch` through the proxy and an offline build. A whole unit with a real agent has only been run on macOS.
+- **Inside a Linux container the sandbox is weaker.** A private process list cannot be mounted there, so a project's commands can see the container's other processes that belong to the same user, including what `/proc` shows of them. Writes, credentials and the network are confined as usual. `clank doctor` says when this applies.
 - **Claude's sandbox is tested on macOS only.** Linux uses a different mechanism and has not been exercised here.
 - **The dependency pipeline is proven for Cargo and Mix.** The cache settings for npm, pip, Go, NuGet and Bundler are in place and untested.
 - **Codex with fetched dependencies has not been run.** Its sandbox keeps the network off, which now suits it, but no unit has been worked that way yet.

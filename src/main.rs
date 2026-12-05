@@ -583,6 +583,25 @@ fn doctor(home: &Path) -> Result<()> {
         Ok(login) => check(true, "github", &format!("signed in as @{login} through gh")),
         Err(e) => check(false, "github", &format!("{e:#} (run `gh auth login`)")),
     }
+    // Not a failure when missing: clank still works, with less of it checked.
+    let probe_dir = home.join("probe").join("sandbox");
+    let sandbox = std::fs::create_dir_all(probe_dir.join("tree"))
+        .map_err(anyhow::Error::from)
+        .and_then(|()| clankathome::sandbox::Sandbox::new(&probe_dir.join("tree"), &probe_dir.join("scratch"), &[]))
+        .and_then(|s| s.probe().map(|()| s.describe()));
+    match sandbox {
+        Ok(what) => check(true, "sandbox", &what),
+        Err(_) => {
+            let why = if cfg!(target_os = "linux") { "install bubblewrap" } else { "none on this platform" };
+            println!(
+                "  {}",
+                ui::warn(&format!(
+                    "{} none clank can use ({why}): the agent fetches dependencies itself and fixes are not rebuilt",
+                    ui::pad("sandbox", 9)
+                ))
+            );
+        }
+    }
 
     if let Ok(cfg) = &cfg {
         let team = cfg.team();
