@@ -42,7 +42,9 @@ out="dist/$name"
 rm -rf "$out"
 mkdir -p "$out"
 cp "target/$target/release/$exe" "$out/"
-cp -R hub/_build/prod/rel/clank_hub "$out/hub"
+# Moved, not copied: on Windows the runtime has both `erl` and `erl.exe`,
+# and a file-by-file copy under Git Bash takes them for the same file.
+mv hub/_build/prod/rel/clank_hub "$out/hub"
 cp README.md ROADMAP.md LICENSE LICENSE-APACHE LICENSE-MIT "$out/"
 
 echo "::group::smoke test"
