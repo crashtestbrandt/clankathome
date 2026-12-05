@@ -15,6 +15,8 @@ Two rules shape everything else:
 
 > **Status: v0.1, early.** The pipeline is tested end to end against a local stand-in project, and has posted its first real results to this repository. It has not yet worked on a project owned by someone else. See [what is and isn't verified](#what-is-and-isnt-verified).
 
+**Contents:** [See it first](#see-it-first) · [For donors](#for-donors) · [For maintainers](#for-maintainers) · [Safety](#safety) · [What is and isn't verified](#what-is-and-isnt-verified) · [More](#more) · [License](#license)
+
 ## See it first
 
 ```sh
