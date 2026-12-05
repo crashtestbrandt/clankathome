@@ -86,6 +86,11 @@ defmodule ClankHubWeb.DashboardLive do
   defp headroom_tone("holding"), do: :warning
   defp headroom_tone(_), do: :neutral
 
+  # "unknown" covers two cases the daemon tells apart by `as_of`: it tried and
+  # failed, or it has not looked yet.
+  defp headroom_text(%{"state" => "unknown", "as_of" => nil}), do: "Usage not read yet"
+  defp headroom_text(%{"state" => state}), do: headroom_text(state)
+  defp headroom_text(%{}), do: headroom_text(nil)
   defp headroom_text("giving"), do: "Usage to spare"
   defp headroom_text("holding"), do: "Holding back"
   defp headroom_text("unknown"), do: "Usage could not be read"
@@ -315,9 +320,14 @@ defmodule ClankHubWeb.DashboardLive do
                     id={"headroom#{suffix(@agents, agent)}"}
                     tone={headroom_tone(get_in(agent, ["headroom", "state"]))}
                   >
-                    {headroom_text(get_in(agent, ["headroom", "state"]))}
+                    {headroom_text(agent["headroom"] || %{})}
                   </.tag>
-                  <span>{get_in(agent, ["headroom", "reason"])}</span>
+                  <span
+                    :if={get_in(agent, ["headroom", "reason"]) != "not read yet"}
+                    id={"headroom-reason#{suffix(@agents, agent)}"}
+                  >
+                    {get_in(agent, ["headroom", "reason"])}
+                  </span>
                   <span :if={get_in(agent, ["headroom", "as_of"])} class="muted">
                     read <.time at={get_in(agent, ["headroom", "as_of"])} now={@now} />
                   </span>

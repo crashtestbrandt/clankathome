@@ -89,6 +89,8 @@ impl Bus {
 struct Live {
     gate: Option<Value>,
     headroom: Option<Value>,
+    /// When `headroom` was last read from the agent.
+    headroom_read: Option<DateTime<Utc>>,
     unit: Option<Value>,
     next_check_at: Option<DateTime<Utc>>,
 }
@@ -210,13 +212,22 @@ fn cycle(shared: &Shared, name: &str) -> Result<Duration> {
     let now = Utc::now();
     let in_flight = shared.busy.lock().unwrap().len();
     let limits = runner::shared_gate(&cfg, &shared.home, in_flight, now)?;
-    let (verdict, headroom) =
-        if limits.ok { runner::usage_gate(&cfg, agent.as_ref(), &limits, now) } else { (limits, None) };
+    let (verdict, headroom) = if limits.ok {
+        runner::usage_gate(&cfg, agent.as_ref(), &limits, now)
+    } else {
+        // Nothing will start, but the dashboard still shows usage. Reading it
+        // can cost a tiny request, so while held this is done at most hourly.
+        let last = shared.live.lock().unwrap().get(name).and_then(|l| l.headroom_read);
+        let stale = last.is_none_or(|t| now - t > chrono::Duration::minutes(60));
+        let read = if cfg.headroom.enabled && stale { agent.headroom().ok().flatten() } else { None };
+        (limits, read)
+    };
     shared.live(name, |l| {
         l.gate = Some(json!({ "ok": verdict.ok, "reason": verdict.reason, "as_of": stamp(now) }));
         if let Some(h) = &headroom {
             let v = budget::check_headroom(h, &cfg.headroom, now);
             l.headroom = Some(headroom_json(h, &v, now));
+            l.headroom_read = Some(now);
         }
     });
     shared.bus.publish("gate", json!({ "agent": name, "ok": verdict.ok, "reason": verdict.reason }));
