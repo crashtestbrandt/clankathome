@@ -8,7 +8,7 @@ Most weeks, part of a Claude or Codex subscription resets unspent. Meanwhile mai
   <img src="docs/demo/overview.svg" alt="Running clank with no arguments shows its wordmark and commands grouped by what you are doing" width="760">
 </p>
 
-You drive it from the **command line** (`clank`) or from a local **web interface** (`clank up`); both are shown below.
+You drive it from the [**command line**](#from-the-command-line) (`clank run`) or from a local [**web interface**](#from-the-web-interface) (`clank up`).
 
 Two rules shape everything else:
 
