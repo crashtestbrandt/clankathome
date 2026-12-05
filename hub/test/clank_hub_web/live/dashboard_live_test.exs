@@ -148,6 +148,23 @@ defmodule ClankHubWeb.DashboardLiveTest do
     assert has_element?(view, "#window-seven_day-codex")
   end
 
+  test "usage that has not been read yet says so", %{authed: conn} do
+    {:ok, status} = Fake.status()
+
+    unread = %{"state" => "unknown", "reason" => "not read yet", "as_of" => nil, "windows" => []}
+    Fake.put(:status, Map.put(status, "headroom", unread))
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#headroom", "Usage not read yet")
+    refute has_element?(view, "#headroom-reason")
+
+    # A read that failed carries a time and a reason.
+    failed = %{unread | "reason" => "the probe timed out", "as_of" => "2026-12-05T18:00:00Z"}
+    Fake.put(:status, Map.put(status, "headroom", failed))
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#headroom", "Usage could not be read")
+    assert has_element?(view, "#headroom-reason", "the probe timed out")
+  end
+
   test "unknown and missing status fields do not break the page", %{authed: conn} do
     Fake.put(:status, %{
       "mode" => "queue",
