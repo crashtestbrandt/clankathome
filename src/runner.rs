@@ -62,37 +62,89 @@ pub fn gate(ctx: &Ctx, now: DateTime<Utc>) -> Result<Verdict> {
 
 /// The gate's decision, plus the usage figures if they were read on the way.
 pub fn gate_detail(ctx: &Ctx, now: DateTime<Utc>) -> Result<(Verdict, Option<Headroom>)> {
-    match paused(ctx.home, now) {
+    let shared = shared_gate(ctx.cfg, ctx.home, 0, now)?;
+    if !shared.ok {
+        return Ok((shared, None));
+    }
+    Ok(usage_gate(ctx.cfg, ctx.agent, &shared, now))
+}
+
+/// The limits every agent shares: the pause, the time windows and the unit
+/// caps. `in_flight` counts units being worked right now, which are not in
+/// the ledger yet but will be.
+pub fn shared_gate(cfg: &Config, home: &Path, in_flight: usize, now: DateTime<Utc>) -> Result<Verdict> {
+    match paused(home, now) {
         Some(Some(until)) => {
             let until = until.with_timezone(&Local).format("%a %H:%M");
-            return Ok((Verdict::no(format!("paused until {until} (`clank resume` to continue)")), None));
+            return Ok(Verdict::no(format!("paused until {until} (`clank resume` to continue)")));
         }
-        Some(None) => return Ok((Verdict::no("paused (`clank resume` to continue)"), None)),
+        Some(None) => return Ok(Verdict::no("paused (`clank resume` to continue)")),
         None => {}
     }
-    if !in_windows(&ctx.cfg.windows()?, now.with_timezone(&Local)) {
-        return Ok((Verdict::no("outside the configured donation windows"), None));
+    if !in_windows(&cfg.windows()?, now.with_timezone(&Local)) {
+        return Ok(Verdict::no("outside the configured donation windows"));
     }
-    let budget = check_budget(&ctx.cfg.budget, &Ledger::new(ctx.home).entries()?, now);
-    if !budget.ok || !ctx.cfg.headroom.enabled {
-        return Ok((budget, None));
+    let mut entries = Ledger::new(home).entries()?;
+    let placeholder: RepoId = "in/flight".parse()?;
+    entries.extend((0..in_flight).map(|_| LedgerEntry {
+        ts: now,
+        repo: placeholder.clone(),
+        kind: WorkKind::Fix,
+        number: 0,
+        agent: String::new(),
+        outcome: String::new(),
+        duration_s: 0,
+        cost_usd: None,
+    }));
+    Ok(check_budget(&cfg.budget, &entries, now))
+}
+
+/// One agent's own limit: whether its subscription has usage to spare.
+/// `shared` is the passing verdict from [`shared_gate`].
+pub fn usage_gate(
+    cfg: &Config,
+    agent: &dyn Agent,
+    shared: &Verdict,
+    now: DateTime<Utc>,
+) -> (Verdict, Option<Headroom>) {
+    if !cfg.headroom.enabled {
+        return (shared.clone(), None);
     }
+    let budget = shared;
     let unknown = |why: String| {
-        if ctx.cfg.headroom.require {
+        if cfg.headroom.require {
             Verdict::no(format!("{why}, and headroom.require is set"))
         } else {
             Verdict::yes(format!("{}; {why}, relying on the unit caps", budget.reason))
         }
     };
-    Ok(match ctx.agent.headroom() {
+    match agent.headroom() {
         Ok(Some(h)) => {
-            let v = check_headroom(&h, &ctx.cfg.headroom, now);
+            let v = check_headroom(&h, &cfg.headroom, now);
             let v = if v.ok { Verdict::yes(format!("{}; {}", budget.reason, v.reason)) } else { v };
             (v, Some(h))
         }
         Ok(None) => (unknown("subscription usage is not reported by this agent".into()), None),
         Err(e) => (unknown(format!("subscription usage could not be read ({e:#})")), None),
-    })
+    }
+}
+
+/// The projects `agent_name` may look for work in right now: under their
+/// weekly share, open to that agent, and not being worked by another one.
+/// Two agents never share a project's checkout.
+pub fn open_projects(
+    cfg: &Config,
+    home: &Path,
+    agent_name: &str,
+    ledger: &[LedgerEntry],
+    repos: Vec<RepoId>,
+    now: DateTime<Utc>,
+) -> Vec<RepoId> {
+    let busy: Vec<RepoId> = inflight_all(home).into_iter().filter(|f| f.slot != agent_name).map(|f| f.repo).collect();
+    within_project_caps(cfg, ledger, repos, now)
+        .into_iter()
+        .filter(|repo| cfg.agent_may_work(agent_name, repo) && !busy.contains(repo))
+        .collect()
 }
 
 /// Drop projects that have had their per-project share for the week.
@@ -123,26 +175,51 @@ pub struct InFlight {
     pub kind: WorkKind,
     pub number: u64,
     pub claim_comment: Option<u64>,
+    /// The agent's kind, as written in the claim.
     pub agent: String,
+    /// The agent's name in the donor's config. Each agent works one unit at
+    /// a time, so this also names the note's file.
+    #[serde(default)]
+    pub slot: String,
     pub started: DateTime<Utc>,
 }
 
-fn inflight_path(home: &Path) -> PathBuf {
-    home.join("inflight.json")
+fn inflight_dir(home: &Path) -> PathBuf {
+    home.join("inflight")
 }
 
-pub fn inflight(home: &Path) -> Option<InFlight> {
-    serde_json::from_str(&std::fs::read_to_string(inflight_path(home)).ok()?).ok()
-}
-
-/// Clean up after an attempt that never finished. Returns what was found.
-pub fn recover(ctx: &Ctx) -> Option<InFlight> {
-    let left = inflight(ctx.home)?;
-    if let Some(comment) = left.claim_comment {
-        let _ = outbox::release(ctx.forge, &left.repo, comment, left.kind, &ctx.donor, &left.agent);
+/// Where an agent's note lives. Versions before agents had names kept one
+/// note, `inflight.json`; it reads back with an empty name.
+fn inflight_path(home: &Path, agent_name: &str) -> PathBuf {
+    if agent_name.is_empty() {
+        home.join("inflight.json")
+    } else {
+        inflight_dir(home).join(format!("{agent_name}.json"))
     }
-    let _ = std::fs::remove_file(inflight_path(ctx.home));
-    Some(left)
+}
+
+/// Every unit being worked right now, by agent name.
+pub fn inflight_all(home: &Path) -> Vec<InFlight> {
+    let notes = std::fs::read_dir(inflight_dir(home)).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
+    let mut found: Vec<InFlight> = notes
+        .chain([inflight_path(home, "")])
+        .filter_map(|path| serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok())
+        .collect();
+    found.sort_by(|a, b| a.slot.cmp(&b.slot));
+    found
+}
+
+/// Clean up after attempts that never finished, whichever agents they
+/// belonged to. Returns what was found.
+pub fn recover(ctx: &Ctx) -> Vec<InFlight> {
+    let left = inflight_all(ctx.home);
+    for unit in &left {
+        if let Some(comment) = unit.claim_comment {
+            let _ = outbox::release(ctx.forge, &unit.repo, comment, unit.kind, &ctx.donor, &unit.agent);
+        }
+        let _ = std::fs::remove_file(inflight_path(ctx.home, &unit.slot));
+    }
+    left
 }
 
 // --------------------------------------------------------------------- claim
@@ -465,10 +542,12 @@ pub fn run_unit(ctx: &Ctx, unit: &Unit, mode: Mode) -> Result<Outcome> {
         number: unit.item.number,
         claim_comment: claimed.map(|(id, _)| id),
         agent: ctx.agent.kind().to_string(),
+        slot: ctx.agent.name().to_string(),
         started: Utc::now(),
     };
-    std::fs::create_dir_all(ctx.home)?;
-    std::fs::write(inflight_path(ctx.home), serde_json::to_string(&note)?)?;
+    let note_path = inflight_path(ctx.home, ctx.agent.name());
+    std::fs::create_dir_all(inflight_dir(ctx.home))?;
+    std::fs::write(&note_path, serde_json::to_string(&note)?)?;
 
     let result = attempt(ctx, unit, mode, claimed);
     if result.is_err()
@@ -476,6 +555,6 @@ pub fn run_unit(ctx: &Ctx, unit: &Unit, mode: Mode) -> Result<Outcome> {
     {
         let _ = outbox::release(ctx.forge, &unit.repo, c, unit.kind, &ctx.donor, ctx.agent.kind());
     }
-    let _ = std::fs::remove_file(inflight_path(ctx.home));
+    let _ = std::fs::remove_file(note_path);
     result
 }

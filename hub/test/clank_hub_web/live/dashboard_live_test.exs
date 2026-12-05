@@ -106,6 +106,48 @@ defmodule ClankHubWeb.DashboardLiveTest do
     assert has_element?(view, "#dashboard")
   end
 
+  test "several agents each show their own unit and usage", %{authed: conn} do
+    {:ok, status} = Fake.status()
+
+    busy = %{
+      "name" => "claude",
+      "kind" => "claude",
+      "model" => "opus",
+      "headroom" => status["headroom"],
+      "gate" => status["gate"],
+      "unit" => status["unit"],
+      "next_check_at" => nil
+    }
+
+    idle = %{
+      "name" => "codex",
+      "kind" => "codex",
+      "model" => "gpt-6.2-sol",
+      "headroom" => %{
+        "state" => "holding",
+        "reason" => "71% used with 69% elapsed",
+        "windows" => [%{"name" => "seven_day", "utilization" => 0.71, "elapsed" => 0.69}]
+      },
+      "gate" => nil,
+      "unit" => nil,
+      "next_check_at" => DateTime.utc_now() |> DateTime.add(600) |> DateTime.to_iso8601()
+    }
+
+    Fake.put(:status, Map.put(status, "agents", [busy, idle]))
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#unit-row-claude", "greet prints Helo")
+    assert has_element?(view, "#unit-phase-claude", "claude is working on it")
+    refute has_element?(view, "#unit-row-codex")
+    assert has_element?(view, "#unit-others", "codex idle")
+    assert has_element?(view, "#headroom-claude", "Usage to spare")
+    assert has_element?(view, "#headroom-codex", "Holding")
+    assert has_element?(view, "#usage-agent-codex", "gpt-6.2-sol")
+    # The same window name under two agents is two elements.
+    assert has_element?(view, "#window-seven_day-claude")
+    assert has_element?(view, "#window-seven_day-codex")
+  end
+
   test "unknown and missing status fields do not break the page", %{authed: conn} do
     Fake.put(:status, %{
       "mode" => "queue",

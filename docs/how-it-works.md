@@ -66,7 +66,8 @@ Everything clank keeps is under one directory, `~/.clankathome` by default. Set 
 │       ├── git/         the real git directory, outside the agent's reach
 │       ├── cache/       dependencies fetched by setup, kept between units
 │       └── scratch/     temporary files for clank's own sandbox
-├── inflight.json        present only while a unit is being worked
+├── inflight/
+│   └── <agent>.json     present only while that agent is working a unit
 ├── paused               present only while paused
 └── daemon.json          present only while `clank daemon` runs: its port and token
 ```
@@ -96,13 +97,48 @@ The kinds worked for a project are those both sides allow. The mode is your over
 
 Your sandbox allowlist works the same way: a project asks for hosts in its manifest, and its setup can reach the ones that are also on your list. The list is the common package registries by default. Add to it with `sandbox.extra_domains`, or replace it with `sandbox.allowed_domains`.
 
+## More than one subscription
+
+Each table under `[agents]` in your config is one subscription to donate from:
+
+```toml
+[agents.claude]
+
+[agents.codex]
+model = "gpt-6.2-astra"        # unset: one tier below that agent's best
+
+[agents.work-claude]           # a second account of the same kind
+kind = "claude"
+env = { CLAUDE_CONFIG_DIR = "/Users/ada/.claude-work" }
+```
+
+The name after the dot is yours; it is the agent's kind unless `kind` says otherwise. A config with a single `[agent]` table still works and means a team of one.
+
+What is per agent and what is shared:
+
+| | Per agent | Shared |
+| --- | --- | --- |
+| Subscription usage and the headroom rule | ✓ | |
+| Model, timeout, environment | ✓ | |
+| The unit in progress | ✓ | |
+| Unit caps, time windows, pause | | ✓ |
+| Projects, outbox, ledger | | ✓ |
+
+- **The daemon runs a loop per agent**, so a unit per agent can be in progress at once. An agent whose subscription has nothing to spare waits while the others work.
+- **`clank run` works one unit at a time** and gives the agents turns, starting after the one that last worked.
+- **Two agents never work in one project at once.** They would share its checkout. The second takes another project or waits.
+- **A unit in progress counts against the caps immediately**, so two agents starting together cannot exceed them.
+- **Two agents of one kind must be different accounts.** Clank refuses a config where they would share a login, because it would count one allowance twice. `env` is how each is pointed at its own login directory.
+- **A project can be limited to some agents**: `agents = ["codex"]` under `[project."owner/name"]`. A project's manifest can also refuse a kind of agent.
+- **The team is read when the daemon starts.** Add or remove an agent, then restart it.
+
 ## Living with it
 
 Clank is meant to run in the background of a machine you also use, so it expects to be interrupted.
 
 - **It stops by itself.** Outside your windows, over your caps, or without usage to spare, `clank run` sleeps and checks again every `budget.poll_minutes`.
 - **You can stop it.** `clank pause 2h` or `clank pause` takes effect in a running `clank run` at its next check. A unit already in progress finishes.
-- **It survives being killed.** While a unit is in progress a note sits in `inflight.json`. If the process dies, the next `clank run` finds the note, releases the claim, and tells you.
+- **It survives being killed.** While a unit is in progress a note sits in `inflight/`, one per working agent. If the process dies, the next `clank run` finds the note, releases the claim, and tells you.
 - **It tells you what is waiting.** `clank status` shows pending results and warns when a claim is within six hours of lapsing. A lapsed claim means another donor may take the item; if one delivers first, your copy is not posted.
 - **Catching up is one command.** `clank outbox` lists what was produced while you were away.
 

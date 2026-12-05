@@ -6,7 +6,7 @@
 //! happening right now) and an event bus; everything durable is on disk and is
 //! read fresh for each request.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -26,7 +26,7 @@ use clankathome::git::Workspace;
 use clankathome::outbox::{self, Entry, Outbox, State};
 use clankathome::registry;
 use clankathome::runner::{self, Ctx, Outcome};
-use clankathome::types::{Verdict, WorkKind};
+use clankathome::types::{RepoId, Verdict, WorkKind};
 use clankathome::work::{self, Filter};
 
 fn stamp(t: DateTime<Utc>) -> String {
@@ -84,8 +84,8 @@ impl Bus {
 
 // ------------------------------------------------------------------- state
 
-/// What the loop knows right now, for `GET /v1/status`.
-#[derive(Default)]
+/// What one agent's loop knows right now, for `GET /v1/status`.
+#[derive(Default, Clone)]
 struct Live {
     gate: Option<Value>,
     headroom: Option<Value>,
@@ -100,9 +100,15 @@ pub struct Shared {
     donor: String,
     dry_run: bool,
     bus: Bus,
-    live: Mutex<Live>,
-    /// Set to ask the loop to stop waiting and look for work.
-    wake: (Mutex<bool>, Condvar),
+    /// Each agent's state, by its name in the config.
+    live: Mutex<BTreeMap<String, Live>>,
+    /// Held while an agent decides what to work on, so two agents never
+    /// pick the same project or count the same room under a cap.
+    dispatch: Mutex<()>,
+    /// The project each working agent has taken.
+    busy: Mutex<BTreeMap<String, RepoId>>,
+    /// Counts requests to stop waiting and look for work.
+    wake: (Mutex<u64>, Condvar),
 }
 
 impl Shared {
@@ -111,15 +117,21 @@ impl Shared {
     }
 
     fn wake(&self) {
-        *self.wake.0.lock().unwrap() = true;
+        *self.wake.0.lock().unwrap() += 1;
         self.wake.1.notify_all();
     }
 
-    /// Sleep until `timeout` passes or something calls `wake`.
+    /// Sleep until `timeout` passes or something calls `wake`. Every waiting
+    /// agent wakes, not only the first.
     fn wait(&self, timeout: Duration) {
         let guard = self.wake.0.lock().unwrap();
-        let (mut woken, _) = self.wake.1.wait_timeout_while(guard, timeout, |w| !*w).unwrap();
-        *woken = false;
+        let seen = *guard;
+        let _ = self.wake.1.wait_timeout_while(guard, timeout, |count| *count == seen).unwrap();
+    }
+
+    /// Change one agent's live state.
+    fn live(&self, agent: &str, change: impl FnOnce(&mut Live)) {
+        change(self.live.lock().unwrap().entry(agent.to_string()).or_default());
     }
 }
 
@@ -154,20 +166,34 @@ fn log(line: &str) {
     println!("{} {line}", chrono::Local::now().format("%H:%M:%S"));
 }
 
-/// One pass of the loop. Returns how long to wait before the next.
-fn cycle(shared: &Shared) -> Result<Duration> {
+/// One pass of one agent's loop. Returns how long to wait before the next.
+fn cycle(shared: &Shared, name: &str) -> Result<Duration> {
     let cfg = shared.config()?;
     let nap = Duration::from_secs(cfg.budget.poll_minutes.max(1) * 60);
-    let agent = agent::build(&cfg.agent, &cfg.sandbox, &shared.home)?;
+    let idle = |reason: String| {
+        let next = Utc::now() + chrono::Duration::from_std(nap).unwrap_or_default();
+        shared.live(name, |l| l.next_check_at = Some(next));
+        shared.bus.publish("idle", json!({ "agent": name, "reason": reason, "next_check_at": stamp(next) }));
+        log(&format!("{name}: idle: {reason}"));
+    };
+    // The team is fixed when the daemon starts. An agent taken out of the
+    // config since then stops working at its next check.
+    let Some((_, agent_cfg)) = cfg.team().into_iter().find(|(n, _)| n == name) else {
+        idle("no longer in the config; restart the daemon to change agents".into());
+        return Ok(nap);
+    };
+    let agent = agent::build_named(name, &agent_cfg, &cfg.sandbox, &shared.home)?;
     let forge = Gh;
     let progress_unit: Mutex<Option<Value>> = Mutex::new(None);
     let progress = |phase: &str| {
         let Some(mut unit) = progress_unit.lock().unwrap().clone() else { return };
         unit["phase"] = json!(phase);
-        shared.live.lock().unwrap().unit = Some(unit.clone());
+        shared.live(name, |l| l.unit = Some(unit.clone()));
         shared.bus.publish(
             "unit.phase",
-            json!({ "repo": unit["repo"], "kind": unit["kind"], "number": unit["number"], "phase": phase }),
+            json!({
+                "agent": name, "repo": unit["repo"], "kind": unit["kind"], "number": unit["number"], "phase": phase,
+            }),
         );
     };
     let ctx = Ctx {
@@ -179,23 +205,21 @@ fn cycle(shared: &Shared) -> Result<Duration> {
         progress: &progress,
     };
 
+    // Deciding what to work on happens one agent at a time.
+    let deciding = shared.dispatch.lock().unwrap();
     let now = Utc::now();
-    let (verdict, headroom) = runner::gate_detail(&ctx, now)?;
-    {
-        let mut live = shared.live.lock().unwrap();
-        live.gate = Some(json!({ "ok": verdict.ok, "reason": verdict.reason, "as_of": stamp(now) }));
+    let in_flight = shared.busy.lock().unwrap().len();
+    let limits = runner::shared_gate(&cfg, &shared.home, in_flight, now)?;
+    let (verdict, headroom) =
+        if limits.ok { runner::usage_gate(&cfg, agent.as_ref(), &limits, now) } else { (limits, None) };
+    shared.live(name, |l| {
+        l.gate = Some(json!({ "ok": verdict.ok, "reason": verdict.reason, "as_of": stamp(now) }));
         if let Some(h) = &headroom {
             let v = budget::check_headroom(h, &cfg.headroom, now);
-            live.headroom = Some(headroom_json(h, &v, now));
+            l.headroom = Some(headroom_json(h, &v, now));
         }
-    }
-    shared.bus.publish("gate", json!({ "ok": verdict.ok, "reason": verdict.reason }));
-    let idle = |reason: String| {
-        let next = Utc::now() + chrono::Duration::from_std(nap).unwrap_or_default();
-        shared.live.lock().unwrap().next_check_at = Some(next);
-        shared.bus.publish("idle", json!({ "reason": reason, "next_check_at": stamp(next) }));
-        log(&format!("idle: {reason}"));
-    };
+    });
+    shared.bus.publish("gate", json!({ "agent": name, "ok": verdict.ok, "reason": verdict.reason }));
     if !verdict.ok {
         idle(verdict.reason);
         return Ok(nap);
@@ -206,34 +230,43 @@ fn cycle(shared: &Shared) -> Result<Duration> {
     for w in &pool.warnings {
         shared.bus.publish("notice", json!({ "level": "warning", "message": w }));
     }
-    let repos = runner::within_project_caps(&cfg, &ledger, pool.repos.clone(), Utc::now());
+    let taken: Vec<RepoId> = shared.busy.lock().unwrap().values().cloned().collect();
+    let repos: Vec<RepoId> = runner::open_projects(&cfg, &shared.home, name, &ledger, pool.repos.clone(), Utc::now())
+        .into_iter()
+        .filter(|repo| !taken.contains(repo))
+        .collect();
     let unit = work::find_unit(&forge, &repos, &ctx.donor, agent.kind(), &cfg, &Filter::default(), |_| {})?;
     let Some(unit) = unit else {
         idle(format!("no work available across {} project(s)", repos.len()));
         return Ok(nap);
     };
+    shared.busy.lock().unwrap().insert(name.to_string(), unit.repo.clone());
+    drop(deciding);
 
     let discovered = pool.discovered.contains(&unit.repo);
     let mode = if shared.dry_run { Mode::DryRun } else { cfg.mode_for(&unit.repo, discovered) };
     let (repo, kind, number) = (unit.repo.to_string(), unit.kind.as_str(), unit.item.number);
     let snapshot = json!({
-        "repo": repo, "kind": kind, "number": number, "title": unit.item.title,
+        "agent": name, "repo": repo, "kind": kind, "number": number, "title": unit.item.title,
         "phase": "getting started", "started": stamp(Utc::now()),
     });
     *progress_unit.lock().unwrap() = Some(snapshot.clone());
-    {
-        let mut live = shared.live.lock().unwrap();
-        live.unit = Some(snapshot);
-        live.next_check_at = None;
-    }
+    shared.live(name, |l| {
+        l.unit = Some(snapshot);
+        l.next_check_at = None;
+    });
     shared.bus.publish(
         "unit.started",
-        json!({ "repo": repo, "kind": kind, "number": number, "title": unit.item.title, "mode": mode_word(mode) }),
+        json!({
+            "agent": name, "repo": repo, "kind": kind, "number": number, "title": unit.item.title,
+            "mode": mode_word(mode),
+        }),
     );
-    log(&format!("working {repo}#{number} ({kind}), mode {}", mode_word(mode)));
+    log(&format!("{name}: working {repo}#{number} ({kind}), mode {}", mode_word(mode)));
 
     let result = runner::run_unit(&ctx, &unit, mode);
-    shared.live.lock().unwrap().unit = None;
+    shared.busy.lock().unwrap().remove(name);
+    shared.live(name, |l| l.unit = None);
     let (outcome, entry, reason): (&str, Option<&Entry>, Option<String>) = match &result {
         Ok(Outcome::DryRun(e)) => ("dry-run", Some(e), None),
         Ok(Outcome::Queued(e, note)) => ("queued", Some(e), note.clone()),
@@ -245,32 +278,38 @@ fn cycle(shared: &Shared) -> Result<Duration> {
     shared.bus.publish(
         "unit.finished",
         json!({
-            "repo": repo, "kind": kind, "number": number, "outcome": outcome,
+            "agent": name, "repo": repo, "kind": kind, "number": number, "outcome": outcome,
             "entry_id": entry.map(|e| e.id.clone()), "reason": reason,
         }),
     );
     if let Some(e) = entry {
         shared.bus.publish("outbox.changed", json!({ "id": e.id, "state": e.state.as_str() }));
     }
-    log(&format!("finished {repo}#{number}: {outcome}{}", reason.map(|r| format!(" ({r})")).unwrap_or_default()));
+    log(&format!(
+        "{name}: finished {repo}#{number}: {outcome}{}",
+        reason.map(|r| format!(" ({r})")).unwrap_or_default()
+    ));
     // After a unit, look again soon.
     Ok(Duration::from_secs(30))
 }
 
-fn run_loop(shared: Arc<Shared>) {
+/// One agent's loop. Each agent has its own, so each subscription is used
+/// as its own usage allows, and a unit per agent can be in progress at once.
+fn run_loop(shared: Arc<Shared>, name: String) {
     loop {
-        let wait = match cycle(&shared) {
+        let wait = match cycle(&shared, &name) {
             Ok(wait) => wait,
             Err(e) => {
-                let message = format!("{e:#}");
+                let message = format!("{name}: {e:#}");
                 log(&format!("error: {message}"));
-                shared.live.lock().unwrap().unit = None;
+                shared.busy.lock().unwrap().remove(&name);
+                shared.live(&name, |l| l.unit = None);
                 shared.bus.publish("notice", json!({ "level": "warning", "message": message }));
                 Duration::from_secs(120)
             }
         };
         let next = Utc::now() + chrono::Duration::from_std(wait).unwrap_or_default();
-        shared.live.lock().unwrap().next_check_at = Some(next);
+        shared.live(&name, |l| l.next_check_at = Some(next));
         shared.wait(wait);
     }
 }
@@ -353,17 +392,46 @@ fn status(shared: &Shared) -> ApiResult {
     let pending: Vec<&Entry> = entries.iter().filter(|e| e.state == State::Pending).collect();
     let projects: std::collections::HashSet<_> = ledger.iter().map(|e| &e.repo).collect();
     let live = shared.live.lock().unwrap();
-    let headroom = match (&live.headroom, cfg.headroom.enabled) {
+    let headroom_of = |l: Option<&Live>| match (l.and_then(|l| l.headroom.clone()), cfg.headroom.enabled) {
         (_, false) => json!({ "state": "off", "reason": "not checked", "as_of": null, "windows": [] }),
-        (Some(h), true) => h.clone(),
+        (Some(h), true) => h,
         (None, true) => json!({ "state": "unknown", "reason": "not read yet", "as_of": null, "windows": [] }),
     };
+    let team = cfg.team();
+    let agents: Vec<Value> = team
+        .iter()
+        .map(|(name, agent)| {
+            let l = live.get(name);
+            let unit = l.and_then(|l| l.unit.clone());
+            json!({
+                "name": name,
+                "kind": agent.kind,
+                "model": agent.resolved_model(),
+                "headroom": headroom_of(l),
+                "gate": l.and_then(|l| l.gate.clone()),
+                "next_check_at": if unit.is_some() { None } else { l.and_then(|l| l.next_check_at).map(stamp) },
+                "unit": unit,
+            })
+        })
+        .collect();
+    // The single-agent fields describe the first agent with something to
+    // show, so a client written for one agent still reads sensibly.
+    let units: Vec<Value> = agents.iter().map(|a| a["unit"].clone()).filter(|u| !u.is_null()).collect();
+    let first = team.first().and_then(|(name, _)| live.get(name));
+    let gate = agents
+        .iter()
+        .map(|a| a["gate"].clone())
+        .find(|g| g["ok"] == json!(true))
+        .or_else(|| first.and_then(|l| l.gate.clone()));
+    let next_check = live.values().filter(|l| l.unit.is_none()).filter_map(|l| l.next_check_at).min();
+    let headroom = headroom_of(first);
     Ok((
         200,
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "donor": shared.donor,
-            "agent": cfg.agent.kind,
+            "agent": team.first().map(|(_, a)| a.kind.clone()),
+            "agents": agents,
             "mode": if shared.dry_run { "dry-run" } else { mode_word(cfg.mode) },
             "paused": paused_json(&shared.home),
             "windows": {
@@ -375,8 +443,9 @@ fn status(shared: &Shared) -> ApiResult {
                 "week": { "used": units_since(&ledger, now - chrono::Duration::days(7)), "max": cfg.budget.max_units_per_week },
             },
             "headroom": headroom,
-            "gate": live.gate,
-            "unit": live.unit,
+            "gate": gate,
+            "unit": units.first(),
+            "units": units,
             "outbox": {
                 "pending": pending.len(),
                 "soonest_claim_expiry": pending.iter().filter_map(|e| e.claim_expires).min().map(stamp),
@@ -387,7 +456,7 @@ fn status(shared: &Shared) -> ApiResult {
                 "posted": entries.iter().filter(|e| e.state == State::Submitted).count(),
                 "agent_seconds": ledger.iter().map(|e| e.duration_s).sum::<u64>(),
             },
-            "next_check_at": if live.unit.is_some() { None } else { live.next_check_at.map(stamp) },
+            "next_check_at": if units.len() == team.len() { None } else { next_check.map(stamp) },
         }),
     ))
 }
@@ -438,12 +507,22 @@ fn config_json(shared: &Shared) -> ApiResult {
             (repo.clone(), v)
         })
         .collect();
+    let agents: Vec<Value> = cfg
+        .team()
+        .iter()
+        .map(|(name, a)| {
+            json!({
+                "name": name, "kind": a.kind, "model": a.resolved_model(), "timeout_minutes": a.timeout_minutes,
+            })
+        })
+        .collect();
     Ok((
         200,
         json!({
             "path": shared.home.join("config.toml"),
             "mode": mode_word(cfg.mode),
-            "agent": { "kind": cfg.agent.kind, "model": cfg.agent.model, "timeout_minutes": cfg.agent.timeout_minutes },
+            "agent": agents.first(),
+            "agents": agents,
             "budget": {
                 "max_units_per_day": cfg.budget.max_units_per_day,
                 "max_units_per_week": cfg.budget.max_units_per_week,
@@ -545,7 +624,7 @@ fn projects_json(shared: &Shared) -> ApiResult {
     let mut out = Vec::new();
     for repo in &pool.repos {
         let discovered = pool.discovered.contains(repo);
-        let survey = work::survey(&forge, repo, &shared.donor, &cfg.agent.kind, &cfg.kinds_for(repo), Utc::now());
+        let survey = work::survey(&forge, repo, &shared.donor, &cfg.first_kind(), &cfg.kinds_for(repo), Utc::now());
         out.push(match survey {
             Err(e) => json!({
                 "repo": repo.to_string(), "discovered": discovered, "skipped": format!("{e:#}"),
@@ -770,8 +849,10 @@ pub fn serve(home: &Path, options: Options, announce: impl FnOnce(&Shared, &Conf
         donor,
         dry_run: options.dry_run,
         bus: Bus::default(),
-        live: Mutex::new(Live::default()),
-        wake: (Mutex::new(false), Condvar::new()),
+        live: Mutex::new(BTreeMap::new()),
+        dispatch: Mutex::new(()),
+        busy: Mutex::new(BTreeMap::new()),
+        wake: (Mutex::new(0), Condvar::new()),
     });
 
     let discovery = home.join("daemon.json");
@@ -795,11 +876,17 @@ pub fn serve(home: &Path, options: Options, announce: impl FnOnce(&Shared, &Conf
     announce(&shared, &cfg);
 
     // A previous run may have died mid-unit. Let go of what it was holding.
+    let team = agent::build_team(&cfg, home)?;
     {
-        let agent = agent::build(&cfg.agent, &cfg.sandbox, home)?;
-        let ctx =
-            Ctx { cfg: &cfg, home, forge: &Gh, agent: agent.as_ref(), donor: shared.donor.clone(), progress: &|_| {} };
-        if let Some(left) = runner::recover(&ctx) {
+        let ctx = Ctx {
+            cfg: &cfg,
+            home,
+            forge: &Gh,
+            agent: team[0].as_ref(),
+            donor: shared.donor.clone(),
+            progress: &|_| {},
+        };
+        for left in runner::recover(&ctx) {
             let message = format!(
                 "the last run was interrupted on {}#{} ({}); its claim was released",
                 left.repo, left.number, left.kind
@@ -809,8 +896,11 @@ pub fn serve(home: &Path, options: Options, announce: impl FnOnce(&Shared, &Conf
         }
     }
 
-    let looper = shared.clone();
-    std::thread::spawn(move || run_loop(looper));
+    // One loop per agent: each is a subscription with usage of its own.
+    for agent in &team {
+        let (looper, name) = (shared.clone(), agent.name().to_string());
+        std::thread::spawn(move || run_loop(looper, name));
+    }
 
     for request in server.incoming_requests() {
         let shared = shared.clone();
