@@ -161,6 +161,11 @@ pub struct SandboxCfg {
     pub allowed_domains: Vec<String>,
     /// Extra paths the agent's shell must not read.
     pub deny_read: Vec<String>,
+    /// Re-run a project's checks in clank's own sandbox after the agent
+    /// finishes, and refuse a fix whose checks do not pass there.
+    pub verify: bool,
+    /// How long all of a project's checks may take when re-run.
+    pub verify_timeout_minutes: u64,
 }
 
 pub const DEFAULT_ALLOWED_DOMAINS: [&str; 10] = [
@@ -194,6 +199,8 @@ impl Default for SandboxCfg {
         SandboxCfg {
             allowed_domains: DEFAULT_ALLOWED_DOMAINS.iter().map(|s| s.to_string()).collect(),
             deny_read: Vec::new(),
+            verify: true,
+            verify_timeout_minutes: 15,
         }
     }
 }
@@ -354,6 +361,12 @@ require = false               # true: never donate when usage can't be read
 
 [work]
 kinds = ["fix", "triage", "review"]
+
+[sandbox]
+# After the agent finishes a fix, re-run the project's checks in clank's own
+# sandbox (no network, writes confined to the checkout) and refuse the fix
+# unless they pass.
+verify = true
 
 [projects]
 # Projects you choose. Each must have opted in with a clank.toml manifest.

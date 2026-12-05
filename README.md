@@ -160,7 +160,7 @@ You stay in control:
 
 - **Volume.** `max_open_prs` caps open donated pull requests across all donors. One donor works an item at a time, and an item is left alone after `max_attempts`.
 - **Scope.** `paths.deny` lists what donated changes may not touch. CI workflows and the manifest itself are always off limits. `max_diff_lines` bounds the size of a fix.
-- **Quality bar.** `agent.setup` prepares a checkout, and every command in `agent.check` must be reported as passing or no pull request is opened. `agent.instructions` reaches the agent with every unit.
+- **Quality bar.** `agent.setup` prepares a checkout, and every command in `agent.check` must pass, both for the agent and again when the donor's client re-runs it, or no pull request is opened. `agent.instructions` reaches the agent with every unit.
 - **Disclosure.** Every pull request and comment says an AI agent wrote it, which one, and whose donated usage paid for it. Agent-written text cannot @-mention anyone.
 - **Exit.** Remove a label and pending work for that item is not posted. Delete the manifest and everything stops.
 
@@ -174,9 +174,9 @@ Running an agent on other people's repositories, fed text written by strangers, 
 - **The agent is sandboxed.** With Claude Code, shell commands can write only inside the checkout and a temporary directory, cannot read `~/.ssh`, `~/.aws`, `~/.config/gh` and similar, and reach the network only at package registries the project asked for and you allow. Codex runs in its `workspace-write` sandbox with the network off.
 - **Your own agent setup stays out of it.** Claude Code runs in safe mode with no MCP servers, so no hooks, skills, plugins or `CLAUDE.md` are loaded, yours or the repository's. Codex skips your config file and exec rules.
 - **Clank does not run code from the checkout.** The real git directory lives outside the tree the agent can write to, and hooks are disabled, so a planted git hook or config never executes.
-- **Output is checked, not trusted.** The change is read from git, not from the agent's description: protected paths, binary files, symlinks, oversized diffs and unreported checks all cause the attempt to be abandoned.
+- **Output is checked, not trusted.** The change is read from git, not from the agent's description: protected paths, binary files, symlinks and oversized diffs all cause the attempt to be abandoned. For a fix, clank re-runs the project's checks itself, in its own sandbox with the network off, and proposes nothing unless they pass.
 
-What is not yet covered, including that checks are reported by the agent and not re-run independently, is listed in [docs/how-it-works.md](docs/how-it-works.md#known-gaps).
+What is not yet covered is listed in [docs/how-it-works.md](docs/how-it-works.md#known-gaps).
 
 **Check your provider's terms.** Clank automates the CLI you are licensed to use, on your machine, for contributions made under your own GitHub account. Whether unattended use like this fits your subscription's terms is for you to confirm with your provider; this project makes no claim about it.
 

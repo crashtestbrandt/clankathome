@@ -67,6 +67,9 @@ pub struct Entry {
     pub claim_expires: Option<DateTime<Utc>>,
     /// The pull request number or comment id, once submitted.
     pub result_ref: Option<u64>,
+    /// Whether clank re-ran the project's checks itself and saw them pass.
+    #[serde(default)]
+    pub verified: bool,
     /// How long the agent worked, in seconds.
     #[serde(default)]
     pub duration_s: u64,

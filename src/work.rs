@@ -484,13 +484,17 @@ pub fn defang_mentions(text: &str) -> String {
     out
 }
 
-/// The disclosure every posted result carries.
-pub fn footer(kind: WorkKind, agent: &str, donor: &str, label: &str) -> String {
-    let caveat = match kind {
-        WorkKind::Fix => {
+/// The disclosure every posted result carries. `verified` says clank re-ran
+/// the project's checks itself.
+pub fn footer(kind: WorkKind, agent: &str, donor: &str, label: &str, verified: bool) -> String {
+    let caveat = match (kind, verified) {
+        (WorkKind::Fix, true) => {
+            "The project's checks were re-run in a sandbox on the donor's machine after the agent finished, and passed."
+        }
+        (WorkKind::Fix, false) => {
             "Any checks described above were run by the agent in a sandbox and have not been independently verified."
         }
-        WorkKind::Triage | WorkKind::Review => "Its findings have not been independently verified.",
+        _ => "Its findings have not been independently verified.",
     };
     format!(
         "---\n🤖 Written by an AI agent (`{agent}`) on usage donated by @{donor} through clank@home, \

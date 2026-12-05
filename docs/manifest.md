@@ -93,7 +93,7 @@ What the agent is told and what it must do. All keys are optional.
 
 Setup and check commands run inside the agent's sandbox on the donor's machine: writes are confined to the checkout and the network to the granted domains. They are single-line shell commands.
 
-The check outcomes posted to you are the agent's own report. They are not yet re-run independently; see the [roadmap](../ROADMAP.md).
+For a fix, the donor's client then runs the `check` commands again itself, in its own sandbox with the network off, and opens no pull request unless they pass. The pull request says whether that happened: where a donor's machine has no sandbox the client can use, the outcomes are the agent's own report and the pull request says so.
 
 ### `[paths]`
 
@@ -125,7 +125,8 @@ Before a pull request is proposed, the client checks the change itself, from git
 - no denied path touched
 - no binary file, symlink or submodule added
 - no more than `max_diff_lines` changed
-- every `check` command reported as passing
+- every `check` command reported as passing by the agent
+- every `check` command passing again when the client re-runs it, where it can
 
 Failing any of these abandons the attempt and releases the claim.
 

@@ -16,5 +16,6 @@ pub mod outbox;
 pub mod protocol;
 pub mod registry;
 pub mod runner;
+pub mod sandbox;
 pub mod types;
 pub mod work;

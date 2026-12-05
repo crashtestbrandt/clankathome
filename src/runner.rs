@@ -24,6 +24,7 @@ use crate::forge::Forge;
 use crate::git::Workspace;
 use crate::outbox::{self, Entry, Outbox, State};
 use crate::protocol::{Marker, claim_winner};
+use crate::sandbox::Sandbox;
 use crate::types::{RepoId, Verdict, WorkKind};
 use crate::work::{self, BRANCH_PREFIX, Unit};
 
@@ -204,12 +205,14 @@ fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut 
     }
     let body = work::defang_mentions(&clip_chars(&report.body, 30_000));
     let checks = work::checks_section(&report);
-    let footer = work::footer(unit.kind, ctx.agent.kind(), &ctx.donor, &entry.label);
-    let tail = if checks.is_empty() { footer } else { format!("{checks}\n{footer}") };
+    let tail = |verified: bool| {
+        let footer = work::footer(unit.kind, ctx.agent.kind(), &ctx.donor, &entry.label, verified);
+        if checks.is_empty() { footer } else { format!("{checks}\n{footer}") }
+    };
     let n = unit.item.number;
 
     if unit.kind != WorkKind::Fix {
-        entry.body = format!("{body}\n\n{tail}");
+        entry.body = format!("{body}\n\n{}", tail(false));
         return Ok(Ok(()));
     }
 
@@ -232,6 +235,16 @@ fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut 
     if let Some(unmet) = work::unmet_check(&unit.manifest, &report) {
         return Ok(Err(unmet));
     }
+    // The agent says the checks pass. See for ourselves.
+    let verified = match verify(ctx, unit, ws, &entry.log) {
+        Verification::Passed => true,
+        Verification::Skipped => false,
+        Verification::Failed(why) => return Ok(Err(why)),
+    };
+    // The change was staged before the checks ran, so whatever building and
+    // testing left in the tree is not part of what gets committed.
+    let tail = tail(verified);
+    entry.verified = verified;
     let title = format!("Fix #{n}: {}", clip_chars(&unit.item.title.replace(['\n', '\r'], " "), 100));
     ws.commit(
         &format!(
@@ -249,6 +262,46 @@ fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut 
     entry.draft = fix.draft;
     entry.changes = changes.iter().map(|c| format!("{} +{} -{}", c.path, c.added, c.deleted)).collect();
     Ok(Ok(()))
+}
+
+enum Verification {
+    Passed,
+    /// Not attempted: nothing to run, switched off, or no sandbox here.
+    Skipped,
+    Failed(String),
+}
+
+/// Post-work, by clank itself: run the project's checks in clank's own
+/// sandbox, with the network off, against what the agent left behind.
+fn verify(ctx: &Ctx, unit: &Unit, ws: &Workspace, agent_log: &Path) -> Verification {
+    let checks = &unit.manifest.agent.check;
+    if checks.is_empty() || !ctx.cfg.sandbox.verify {
+        return Verification::Skipped;
+    }
+    let scratch = ws.tree.parent().unwrap_or(&ws.tree).join("scratch");
+    let sandbox = match Sandbox::new(&ws.tree, &scratch, &ctx.cfg.sandbox.deny_read_paths()) {
+        Ok(s) if s.probe().is_ok() => s,
+        _ => return Verification::Skipped,
+    };
+    (ctx.progress)("re-running the project's checks");
+    let log = agent_log.with_extension("verify.log");
+    let mut left = Duration::minutes(ctx.cfg.sandbox.verify_timeout_minutes.max(1) as i64).to_std().unwrap_or_default();
+    for check in checks {
+        match sandbox.run(check, left, &log) {
+            Ok(ran) if ran.ok => left = left.saturating_sub(ran.duration),
+            Ok(ran) if ran.timed_out => {
+                return Verification::Failed(format!("check `{check}` did not finish in time when clank re-ran it"));
+            }
+            Ok(_) => {
+                return Verification::Failed(format!(
+                    "check `{check}` failed when clank re-ran it (see {})",
+                    log.display()
+                ));
+            }
+            Err(_) => return Verification::Skipped,
+        }
+    }
+    Verification::Passed
 }
 
 fn attempt(ctx: &Ctx, unit: &Unit, mode: Mode, claimed: Option<(u64, DateTime<Utc>)>) -> Result<Outcome> {
@@ -309,6 +362,7 @@ fn attempt(ctx: &Ctx, unit: &Unit, mode: Mode, claimed: Option<(u64, DateTime<Ut
         claim_comment,
         claim_expires: claimed.map(|(_, expires)| expires),
         result_ref: None,
+        verified: false,
         duration_s: run.duration.as_secs(),
         log,
     };

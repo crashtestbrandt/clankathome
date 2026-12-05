@@ -40,6 +40,11 @@ jobs:
       - name: Test
         if: runner.os != 'Windows'
         run: cargo test --locked
+      # Shows whether this runner has a sandbox clank can use; the tests skip
+      # themselves, with a message, where it does not.
+      - name: Sandbox
+        if: runner.os != 'Windows'
+        run: cargo test --locked --lib sandbox -- --nocapture
 
   hub:
     name: Web interface

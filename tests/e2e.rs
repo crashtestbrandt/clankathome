@@ -342,3 +342,38 @@ fn a_donor_who_owns_the_project_pushes_to_it_directly() {
     let pushed = git_out(&fx.upstream, &["show", &format!("{branch}:greet.sh")]);
     assert!(pushed.contains("Hello, "), "the branch landed in the project itself");
 }
+
+#[test]
+fn clank_reruns_the_checks_and_does_not_take_the_agents_word() {
+    // Whether this machine has a sandbox clank can use decides what is provable here.
+    let probe_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(probe_dir.path().join("tree")).unwrap();
+    let sandboxed =
+        clankathome::sandbox::Sandbox::new(&probe_dir.path().join("tree"), &probe_dir.path().join("s"), &[])
+            .and_then(|s| s.probe())
+            .is_ok();
+
+    // An honest fix is marked as verified, and says so to the maintainers.
+    let honest = rig(demo::AGENT_SCRIPT);
+    let Outcome::Queued(entry, _) = honest.run(WorkKind::Fix, Mode::Queue) else { panic!("expected a queued fix") };
+    assert_eq!(entry.verified, sandboxed);
+    assert_eq!(entry.body.contains("were re-run in a sandbox on the donor's machine"), sandboxed);
+    assert_eq!(entry.body.contains("have not been independently verified"), !sandboxed);
+    assert_eq!(entry.changes, ["greet.sh +1 -1"], "nothing the checks produced leaks into the change");
+
+    // An agent that claims the check passed when it does not is caught.
+    let liar = rig(
+        "cat >/dev/null; echo '# touched' >> greet.sh; printf 'CLANK-RESULT: fixed\\nCLANK-CHECK: pass sh test.sh\\n\\nAll good.\\n'",
+    );
+    match liar.run(WorkKind::Fix, Mode::Queue) {
+        Outcome::Abandoned(reason) if sandboxed => assert!(reason.contains("failed when clank re-ran it"), "{reason}"),
+        Outcome::Queued(entry, _) if !sandboxed => assert!(!entry.verified),
+        other => panic!("sandboxed={sandboxed}, got {other:?}"),
+    }
+
+    // Verification can be switched off.
+    let mut off = rig(demo::AGENT_SCRIPT);
+    off.cfg.sandbox.verify = false;
+    let Outcome::Queued(entry, _) = off.run(WorkKind::Fix, Mode::Queue) else { panic!("expected a queued fix") };
+    assert!(!entry.verified);
+}
