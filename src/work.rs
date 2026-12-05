@@ -301,11 +301,17 @@ fn answer_format(unit: &Unit, what: &str) -> String {
          CLANK-CHECK: not-run <command>\nThese lines are read by a program and shown to the maintainers as a list.\n"
             .to_string()
     };
+    let title_line = if unit.kind == WorkKind::Fix {
+        "\nIf the maintainers' instructions set a convention for pull request titles, add a line \
+         `CLANK-TITLE: <title>` after the CLANK-RESULT line, following it. Otherwise leave that line out."
+    } else {
+        ""
+    };
     format!(
         "## Your final message\nIt will be posted publicly under a volunteer's name, so write it for the maintainers. \
          Start it with exactly one of these lines, with nothing before it:\n{lines}{check_lines}Then {what}, in \
          Markdown. Do not add a title heading, a signature, or a \"generated with\" line: a disclosure naming the \
-         agent is appended for you."
+         agent is appended for you.{title_line}"
     )
 }
 
@@ -416,6 +422,8 @@ pub struct Report {
     pub status: String,
     /// `(outcome, command)` per check: outcome is `pass`, `fail` or `not-run`.
     pub checks: Vec<(String, String)>,
+    /// A pull request title the agent proposed, for projects with a convention.
+    pub title: Option<String>,
     /// The prose to post, with the machine-readable lines removed.
     pub body: String,
 }
@@ -425,18 +433,21 @@ pub fn parse_result(text: &str) -> Option<Report> {
     let mut lines = text.lines();
     let status =
         lines.by_ref().find_map(|l| l.trim().strip_prefix("CLANK-RESULT:").map(|s| s.trim().to_ascii_lowercase()))?;
-    let (mut checks, mut body) = (Vec::new(), Vec::new());
+    let (mut checks, mut body, mut title) = (Vec::new(), Vec::new(), None);
     for line in lines {
-        match line.trim().strip_prefix("CLANK-CHECK:") {
-            Some(rest) => {
-                if let Some((outcome, command)) = rest.trim().split_once(char::is_whitespace) {
-                    checks.push((outcome.to_ascii_lowercase(), command.trim().trim_matches('`').to_string()));
-                }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("CLANK-CHECK:") {
+            if let Some((outcome, command)) = rest.trim().split_once(char::is_whitespace) {
+                checks.push((outcome.to_ascii_lowercase(), command.trim().trim_matches('`').to_string()));
             }
-            None => body.push(line),
+        } else if let Some(rest) = trimmed.strip_prefix("CLANK-TITLE:") {
+            let clean: String = rest.trim().chars().filter(|c| !c.is_control()).take(120).collect();
+            title = Some(clean).filter(|t| !t.is_empty());
+        } else {
+            body.push(line);
         }
     }
-    Some(Report { status, checks, body: body.join("\n").trim().to_string() })
+    Some(Report { status, checks, title, body: body.join("\n").trim().to_string() })
 }
 
 /// The first required check the agent did not report as passing, if any.
@@ -515,7 +526,15 @@ mod tests {
         assert_eq!(r.status, "fixed");
         assert_eq!(r.body, "The cause was X.");
         assert_eq!(r.checks, [("pass".into(), "cargo test".into()), ("not-run".into(), "cargo clippy".into())]);
+        assert_eq!(r.title, None);
         assert_eq!(parse_result("I fixed it!"), None);
+
+        let titled =
+            parse_result("CLANK-RESULT: fixed\nCLANK-TITLE:  fix(core) treat an unvisited cell as free \n\nBody")
+                .unwrap();
+        assert_eq!(titled.title.as_deref(), Some("fix(core) treat an unvisited cell as free"));
+        assert_eq!(titled.body, "Body");
+        assert_eq!(parse_result("CLANK-RESULT: fixed\nCLANK-TITLE:\n\nBody").unwrap().title, None);
     }
 
     #[test]

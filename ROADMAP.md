@@ -34,6 +34,8 @@ Today clank is mostly one serial loop around the agent. Orchestration makes clan
 
 **Following work after it is posted.** Notice review comments and failing CI on pull requests clank opened and offer a follow-up unit; record whether each result was merged, closed or ignored; delete merged branches.
 
+**One command, no toolchain.** `clank up` starts the daemon and the interface together, but runs the interface from source, which needs Elixir. Releases should carry the interface prebuilt for each platform, fetched and checksum-verified on first use.
+
 **Running in the background.** `clank service install` for launchd and systemd, and a desktop notification when work is waiting or a claim is about to lapse.
 
 Not planned here: running units in parallel. The subscription's rate limit is the bottleneck, not the machine.
