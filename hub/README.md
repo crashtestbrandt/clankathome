@@ -6,7 +6,7 @@ It is a Phoenix LiveView application and a client of the `clank` daemon's local 
 
 ## Run it
 
-You need Elixir 1.17 and Erlang/OTP 27 (`.tool-versions` pins them for asdf).
+A download from the releases page carries this application already built, with its own runtime: `clank up` there needs nothing below. To run it from source you need Elixir 1.17 and Erlang/OTP 27 (`.tool-versions` pins them for asdf).
 
 ```sh
 clank up

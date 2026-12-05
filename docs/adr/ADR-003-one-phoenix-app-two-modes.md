@@ -19,4 +19,4 @@ Conventions follow the owner's reference application: daisyUI themes on warm neu
 
 - Dashboards and components are written once.
 - The repository holds two languages. The Rust client never depends on the Elixir application; the dependency runs one way, through the contract.
-- Shipping local mode means shipping a BEAM release beside the Rust binary. Until that is packaged, the interface runs from source.
+- Shipping local mode means shipping a BEAM release beside the Rust binary. Each release archive carries one, built per platform; from a source checkout the interface runs with `mix`.

@@ -16,7 +16,7 @@ Two rules shape everything else:
 1. **Your subscription never leaves your machine.** Clank does not pool, proxy or share credentials. It runs the agent CLI you already have installed and logged in (`claude` or `codex`), locally, in that CLI's sandbox.
 2. **Projects opt in.** Work only goes to repositories whose maintainers committed a manifest saying what they want and how much of it. No manifest, no donated work. Deleting the manifest opts out immediately.
 
-> **Status: v0.1, early.** The pipeline is tested end to end against a local stand-in project, and has posted its first real results to this repository. It has not yet worked on a project owned by someone else. See [what is and isn't verified](#what-is-and-isnt-verified).
+> **Status: v0.2, early.** The pipeline is tested end to end against a local stand-in project, and has posted its first real results to this repository. It has not yet worked on a project owned by someone else. See [what is and isn't verified](#what-is-and-isnt-verified).
 
 ## Contents
 
@@ -36,6 +36,16 @@ Two rules shape everything else:
 
 ## See it first
 
+Download the archive for your machine from the [releases page](https://github.com/crashtestbrandt/clankathome/releases) (Apple Silicon, Linux x86-64 or Windows x86-64), unpack it, and run:
+
+```sh
+./clank demo
+```
+
+The archive holds `clank` and, in a `hub` folder beside it, the web interface with its own runtime. Nothing else needs installing to try it. Keep the two together: `clank up` looks for `hub` next to the executable, so link `clank` into your `PATH` instead of moving it alone.
+
+Or build from source, which needs Rust (and Elixir, if you want the web interface):
+
 ```sh
 git clone https://github.com/crashtestbrandt/clankathome && cd clankathome
 cargo install --path .
@@ -45,8 +55,6 @@ clank demo
 <p align="center">
   <img src="docs/demo/demo.svg" alt="clank demo: three units of simulated work are found, claimed, worked, checked and posted" width="760">
 </p>
-
-Or download a prebuilt `clank` for Apple Silicon, Linux x86-64 or Windows x86-64 from the [releases page](https://github.com/crashtestbrandt/clankathome/releases). A prebuilt binary is the command line and the daemon. The web interface is not in it yet: `clank up` needs this repository checked out, Elixir installed, and `CLANK_HUB_DIR` pointing at its `hub/` directory.
 
 `clank demo` builds a tiny project on your disk, plays GitHub in memory, and pushes three units of work through the real pipeline. Nothing leaves your machine. Add `--agent claude` or `--agent codex` to watch your own agent do the work in its sandbox; that spends a little of your subscription.
 
@@ -205,7 +213,7 @@ A fourth page lists your projects and what each offers right now. The screenshot
 
 The interface holds no state and no credentials: it is a client of the daemon, which makes every GitHub call. Both listen on the loopback interface only, behind a per-run token.
 
-`clank up` runs the interface from this repository's `hub/` directory, so for now it needs Elixir installed. Without it, `clank daemon` runs the same loop and API with no interface.
+From a download, the interface is already built and needs nothing installed. Built from source, `clank up` runs it from this repository's `hub/` directory, which needs Elixir. Either way, `clank daemon` runs the same loop and API with no interface.
 
 ## For maintainers
 
