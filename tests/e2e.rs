@@ -615,3 +615,56 @@ fn a_dry_run_result_is_not_produced_again_until_it_is_dealt_with() {
     outbox::discard(&mut entry, &rig.fx.forge, &rig.home).unwrap();
     assert!(Outbox::new(&rig.home).held().is_empty(), "discarding the result frees the item");
 }
+
+/// The real thing: Cargo downloads a crate from crates.io through clank's
+/// proxy, and the project then builds with no network at all.
+///
+/// Ignored by default because it needs the internet and a Rust toolchain.
+/// Run it with `cargo test --test e2e -- --ignored live_`.
+#[test]
+#[ignore = "needs the internet and a Rust toolchain"]
+fn live_cargo_fetches_through_the_proxy_and_builds_offline() {
+    use clankathome::deps::{self, Dirs, Prepared};
+
+    assert!(sandboxed(), "this test is only meaningful where clank has a sandbox");
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::write(
+        tree.join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\ncfg-if = \"1\"\n",
+    )
+    .unwrap();
+    std::fs::write(tree.join("src/main.rs"), "fn main() {\n    cfg_if::cfg_if! { if #[cfg(unix)] { println!(\"unix\"); } else { println!(\"other\"); } }\n}\n")
+        .unwrap();
+
+    let dirs = Dirs::beside(&tree);
+    let cfg = Config::default().sandbox;
+    let manifest = |network: &[&str]| {
+        let mut m = clankathome::manifest::Manifest::parse("schema = 1\n").unwrap();
+        m.agent.setup = vec!["cargo fetch".into()];
+        m.agent.network = network.iter().map(|s| s.to_string()).collect();
+        m
+    };
+    let log = dir.path().join("setup.log");
+    let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
+
+    // With no hosts granted, the fetch is refused and says which host it wanted.
+    let Prepared::Failed(why) = deps::fetch(&cfg, &manifest(&[]), &dirs, &log) else {
+        panic!("a fetch with no hosts allowed should fail:\n{}", read_log())
+    };
+    assert!(why.contains("refused access to") && why.contains("crates.io"), "{why}");
+
+    // With the registry granted, it goes through the proxy.
+    let granted = manifest(&["crates.io", "static.crates.io", "index.crates.io"]);
+    assert_eq!(deps::fetch(&cfg, &granted, &dirs, &log), Prepared::Ready, "{}", read_log());
+    assert!(read_log().contains("[proxy] tunnel to index.crates.io"), "{}", read_log());
+    assert!(dirs.cache.join("cargo/registry").is_dir(), "the crate landed in the project's cache");
+
+    // And the build needs nothing more: no network, and a throwaway cache.
+    let offline = dirs.rebuild(&cfg).expect("a sandbox for the rebuild");
+    let build_log = dir.path().join("build.log");
+    let ran =
+        offline.run("cargo build --offline && ./target/debug/probe", std::time::Duration::from_secs(600), &build_log);
+    assert!(ran.unwrap().ok, "{}", std::fs::read_to_string(&build_log).unwrap_or_default());
+}
