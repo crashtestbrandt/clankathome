@@ -60,7 +60,6 @@ Each needs its own answer to "how does clank check the result without trusting t
 - **Is the work good enough?** The measure that matters is the share of donated results maintainers merge or act on. Nothing measures it yet.
 - **Trust in discovered projects.** A topic and a manifest are easy to fake. Stars are a weak filter. What should a project have to show before strangers' agents work on it?
 - **Claim spam.** Anyone can post a claim comment and hold an item until it lapses. The marker names its author, but nothing stops it short of the coordinator.
-- **Licensing.** The project has no license yet.
 
 ## Not planned
 
