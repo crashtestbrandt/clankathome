@@ -28,8 +28,6 @@ defmodule ClankHubWeb.Layouts do
     <%!-- No header and no sidebar: the page is the content, and a floating
          bar at the bottom carries navigation and controls. `pb-28` keeps the
          end of the page clear of it. --%>
-    <div class="brand-rule"></div>
-
     <main class="mx-auto max-w-7xl px-4 sm:px-6 pt-6 pb-28">
       <%= case @daemon do %>
         <% :up -> %>
