@@ -46,6 +46,8 @@ clank demo
   <img src="docs/demo/demo.svg" alt="clank demo: three units of simulated work are found, claimed, worked, checked and posted" width="760">
 </p>
 
+Or download a prebuilt `clank` for Apple Silicon, Linux x86-64 or Windows x86-64 from the [releases page](https://github.com/crashtestbrandt/clankathome/releases). A prebuilt binary is the command line and the daemon. The web interface is not in it yet: `clank up` needs this repository checked out, Elixir installed, and `CLANK_HUB_DIR` pointing at its `hub/` directory.
+
 `clank demo` builds a tiny project on your disk, plays GitHub in memory, and pushes three units of work through the real pipeline. Nothing leaves your machine. Add `--agent claude` or `--agent codex` to watch your own agent do the work in its sandbox; that spends a little of your subscription.
 
 ## For donors
@@ -266,7 +268,8 @@ What is not yet covered is listed in [docs/how-it-works.md](docs/how-it-works.md
 | Writing to GitHub (claims, pushes, pull requests, comments) | Run live against this repository: a triage report on [#3](https://github.com/crashtestbrandt/clankathome/issues/3) and a fix as [#5](https://github.com/crashtestbrandt/clankathome/pull/5) |
 | Fetching dependencies through the allowlist, then building from clean with no network | Run on macOS against four real projects (Cargo and Mix); the sandbox and proxy are tested on Linux in CI |
 | Forking another owner's project, and review work | **Not yet run against live GitHub** (both need a second account) |
-| Linux, Windows | **Not yet run** |
+| Linux | The test suite with the sandbox required, a real `cargo fetch` through the proxy with an offline build, and `clank demo`, on x86-64 in CI and on arm64 in a container. **No unit with a real agent yet** |
+| Windows | Built and linted in CI. **Not run** |
 
 ## More
 
