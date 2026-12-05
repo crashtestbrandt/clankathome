@@ -13,10 +13,22 @@ defmodule ClankHub.Access do
 
   @key {__MODULE__, :token}
 
-  @doc "Generates this boot's token. Called once from the application start."
+  @doc """
+  Sets this boot's token. Called once from the application start.
+
+  `clank up` starts the hub and opens the browser itself, so it supplies the
+  token in `CLANK_HUB_TOKEN`. Anything shorter than 32 characters is ignored
+  and a random token is made, as it is when the hub is started by hand.
+  """
   @spec init() :: :ok
   def init do
-    :persistent_term.put(@key, Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false))
+    token =
+      case System.get_env("CLANK_HUB_TOKEN") do
+        given when is_binary(given) and byte_size(given) >= 32 -> given
+        _ -> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+      end
+
+    :persistent_term.put(@key, token)
   end
 
   @spec token() :: String.t()

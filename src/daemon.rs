@@ -706,7 +706,7 @@ fn handle(mut req: Request, shared: &Shared) {
 
 // ------------------------------------------------------------------- start
 
-fn random_token() -> Result<String> {
+pub fn random_token() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow!("no secure random source: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -735,6 +735,20 @@ pub fn running(home: &Path) -> Option<Value> {
 pub struct Options {
     pub port: u16,
     pub dry_run: bool,
+    /// A process started alongside the daemon, to stop when the daemon stops.
+    pub companion: Option<u32>,
+}
+
+/// Ask another process to stop.
+fn stop_process(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+    }
 }
 
 /// Run the daemon until it is killed.
@@ -767,8 +781,13 @@ pub fn serve(home: &Path, options: Options, announce: impl FnOnce(&Shared, &Conf
     });
     write_private(&discovery, &serde_json::to_string_pretty(&description)?)?;
     let cleanup = discovery.clone();
+    // Runs on Ctrl-C and on a polite kill, so nothing is left behind.
+    let companion = options.companion;
     ctrlc::set_handler(move || {
         let _ = std::fs::remove_file(&cleanup);
+        if let Some(pid) = companion {
+            stop_process(pid);
+        }
         std::process::exit(130);
     })
     .context("could not install the interrupt handler")?;

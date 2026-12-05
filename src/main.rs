@@ -65,6 +65,18 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Start everything: the daemon and the web interface, opened in your browser
+    Up {
+        /// Post nothing, whatever the configured mode
+        #[arg(long)]
+        dry_run: bool,
+        /// Do not open a browser; print the link
+        #[arg(long)]
+        no_open: bool,
+        /// Port for the web interface
+        #[arg(long, default_value_t = 4747)]
+        ui_port: u16,
+    },
     /// Review and post finished work
     Outbox {
         #[command(subcommand)]
@@ -208,6 +220,7 @@ fn real_main() -> Result<()> {
         Cmd::Projects => projects(&home),
         Cmd::Run(args) => run(&home, args),
         Cmd::Daemon { port, dry_run } => daemon_cmd(&home, port, dry_run),
+        Cmd::Up { dry_run, no_open, ui_port } => up_cmd(&home, dry_run, no_open, ui_port),
         Cmd::Outbox { cmd } => outbox_cmd(&home, cmd.unwrap_or(OutboxCmd::List { all: false })),
         Cmd::Manifest { cmd } => manifest_cmd(cmd),
         Cmd::Demo { agent, model, keep, into } => demo_cmd(agent, model, keep, into),
@@ -250,7 +263,7 @@ fn overview() {
             &[
                 ("projects", "See your projects and the work each has on offer"),
                 ("run", "Find work, run your agent on it, queue or post the result"),
-                ("daemon", "The same, in the background, with a local API for the web interface"),
+                ("up", "Start the daemon and the web interface, and open it in your browser"),
                 ("status", "Budget, subscription headroom and recent activity"),
                 ("pause", "Stop for a while; `resume` to continue"),
             ],
@@ -1021,7 +1034,7 @@ fn run_cycle(ctx: &Ctx, args: &RunArgs, filter: &Filter, spinner: &RefCell<Optio
 // -------------------------------------------------------------------- daemon
 
 fn daemon_cmd(home: &Path, port: u16, dry_run: bool) -> Result<()> {
-    daemon::serve(home, daemon::Options { port, dry_run }, |shared, cfg| {
+    daemon::serve(home, daemon::Options { port, dry_run, companion: None }, |shared, cfg| {
         let mode = if dry_run { Mode::DryRun } else { cfg.mode };
         ui::header(Face::Busy, &["daemon", &format!("@{}", shared.donor()), &cfg.agent.kind, &mode_line(mode)]);
         ui::kv(
@@ -1029,9 +1042,115 @@ fn daemon_cmd(home: &Path, port: u16, dry_run: bool) -> Result<()> {
             &format!("http://127.0.0.1:{} {}", shared.port(), ui::dim("· loopback only, token required")),
         );
         ui::kv("found via", &tilde(&home.join("daemon.json")));
-        ui::kv("interface", &format!("{} {}", cmd("cd hub && mix phx.server"), ui::dim("· optional")));
+        ui::kv(
+            "interface",
+            &format!("{} {}", cmd("clank up"), ui::dim("· starts this and the web interface together")),
+        );
         println!("\n  {}\n", ui::dim("Ctrl-C to stop."));
     })
+}
+
+/// Where the web interface lives: `CLANK_HUB_DIR`, or the `hub/` directory
+/// of the checkout this binary was built from.
+fn hub_dir() -> Result<PathBuf> {
+    let dir = match std::env::var_os("CLANK_HUB_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("hub"),
+    };
+    if !dir.join("mix.exs").is_file() {
+        bail!(
+            "the web interface was not found at {} (set CLANK_HUB_DIR to a checkout's hub/ directory; `clank daemon` runs without it)",
+            tilde(&dir)
+        );
+    }
+    Ok(dir)
+}
+
+fn open_in_browser(url: &str) -> bool {
+    let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(target_os = "windows") {
+        ("cmd", &["/C", "start", ""])
+    } else {
+        ("xdg-open", &[])
+    };
+    Command::new(program)
+        .args(args)
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// One command for the whole local setup: the daemon in this process, the
+/// web interface as a child, and a browser pointed at it.
+fn up_cmd(home: &Path, dry_run: bool, no_open: bool, ui_port: u16) -> Result<()> {
+    use std::process::Stdio;
+    if !config_path(home).exists() {
+        // First run: do not make someone read an error to find `clank init`.
+        init(home, false)?;
+    }
+    let hub = hub_dir()?;
+    // Checked from inside hub/, where a version manager's pin for Elixir applies.
+    let has_mix = Command::new("mix").arg("--version").current_dir(&hub).output().is_ok_and(|o| o.status.success());
+    if !has_mix {
+        bail!("the web interface needs Elixir (`mix` was not found); `clank daemon` runs without it");
+    }
+    if !hub.join("deps").is_dir() || !hub.join("_build").is_dir() {
+        println!("  {}", ui::dim("first run: fetching and building the web interface (a minute or two)"));
+        let done = Command::new("mix").arg("setup").current_dir(&hub).stdout(Stdio::null()).status()?;
+        if !done.success() {
+            bail!("`mix setup` failed in {}", tilde(&hub));
+        }
+    }
+
+    // Clank makes the interface's access token, so it knows the link without
+    // reading anything back from the child.
+    let token = daemon::random_token()?;
+    let url = format!("http://127.0.0.1:{ui_port}/?token={token}");
+    std::fs::create_dir_all(home.join("logs"))?;
+    let log = std::fs::File::create(home.join("logs").join("hub.log"))?;
+    let mut child = Command::new("mix")
+        .args(["phx.server"])
+        .current_dir(&hub)
+        .env("CLANK_HOME", home)
+        .env("CLANK_HUB_PORT", ui_port.to_string())
+        .env("CLANK_HUB_TOKEN", &token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .context("could not start the web interface")?;
+
+    let link = url.clone();
+    std::thread::spawn(move || {
+        // Wait for the interface to listen, then show it.
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], ui_port));
+        for _ in 0..600 {
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+                if no_open || !open_in_browser(&link) {
+                    println!("  {} {}\n", ui::dim("open"), cmd(&link));
+                } else {
+                    println!("  {}\n", ui::ok("opened the web interface in your browser"));
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        println!("  {}", ui::warn("the web interface did not start; see logs/hub.log in the clank home"));
+    });
+
+    let options = daemon::Options { port: 0, dry_run, companion: Some(child.id()) };
+    let result = daemon::serve(home, options, |shared, cfg| {
+        let mode = if dry_run { Mode::DryRun } else { cfg.mode };
+        ui::header(Face::Busy, &["up", &format!("@{}", shared.donor()), &cfg.agent.kind, &mode_line(mode)]);
+        ui::kv("daemon", &format!("running {}", ui::dim("· local API on loopback, token required")));
+        ui::kv("interface", &format!("http://127.0.0.1:{ui_port} {}", ui::dim("· starting")));
+        println!("\n  {}\n", ui::dim("Ctrl-C stops both."));
+    });
+    let _ = child.kill();
+    result
 }
 
 // -------------------------------------------------------------------- outbox

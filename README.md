@@ -126,9 +126,12 @@ Everything an agent wrote goes through the outbox. In `queue` mode, nothing is p
 ### Run it in the background, with a web interface
 
 ```sh
-clank daemon                  # the same loop as `clank run`, plus a local API
-cd hub && mix phx.server      # optional: the web interface; open the link it prints
+clank up
 ```
+
+One command starts the daemon, starts the web interface, and opens it in your browser, already signed in. Ctrl-C stops both. On a first run with no config, it writes one for you (in `dry-run`).
+
+`clank up` runs the interface from this repository's `hub/` directory, so for now it needs Elixir installed. Without it, `clank daemon` runs the same loop and API with no interface.
 
 The web interface is for the jobs a terminal does badly: reading a diff beside the exact text that will be posted before you approve it, watching a unit move through its phases live, and editing your schedule. It holds no state and no credentials. The daemon does all the work and every GitHub call; the interface only asks. Both listen on your machine's loopback address only and require a token.
 

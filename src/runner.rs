@@ -245,7 +245,12 @@ fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut 
     // testing left in the tree is not part of what gets committed.
     let tail = tail(verified);
     entry.verified = verified;
-    let title = format!("Fix #{n}: {}", clip_chars(&unit.item.title.replace(['\n', '\r'], " "), 100));
+    // A project may have a convention for titles; the agent proposes one if so.
+    let title = report
+        .title
+        .as_deref()
+        .map(work::defang_mentions)
+        .unwrap_or_else(|| format!("Fix #{n}: {}", clip_chars(&unit.item.title.replace(['\n', '\r'], " "), 100)));
     ws.commit(
         &format!(
             "{title}\n\nWritten by an AI agent ({}) through clank@home, on usage donated by @{}.",

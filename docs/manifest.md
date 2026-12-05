@@ -86,7 +86,7 @@ What the agent is told and what it must do. All keys are optional.
 
 | Key | Stage | Meaning |
 | --- | --- | --- |
-| `instructions` | | Guidance passed to the agent with every unit. Up to 8000 characters. |
+| `instructions` | | Guidance passed to the agent with every unit. Up to 8000 characters. If your project has a convention for pull request titles, state it here: the agent then proposes a title that follows it. Otherwise titles read `Fix #7: <issue title>`. |
 | `setup` | pre-work | Commands that prepare a fresh checkout, run in order before the task. If one fails the agent reports `blocked` and the attempt is abandoned. |
 | `check` | post-work | Commands that must pass. For a fix, the agent must report each one as passing or no pull request is opened. For a review, the outcomes are listed with the findings. |
 | `network` | | Domains the build and tests need. A donor only grants those on their own allowlist, which by default is the common package registries. |

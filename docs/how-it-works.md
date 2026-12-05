@@ -101,9 +101,11 @@ Clank is meant to run in the background of a machine you also use, so it expects
 The web interface in `hub/` is a client of that API. It holds no state and no credentials: the daemon makes every GitHub call. It exists for three jobs that are awkward in a terminal: reading a diff beside the text that will be posted before approving it, watching a unit move through its phases, and editing the schedule.
 
 ```sh
-clank daemon                  # terminal 1
-cd hub && mix phx.server      # terminal 2, then open the link it prints
+clank up          # the daemon, the web interface, and a browser tab, in one command
+clank daemon      # or the daemon alone
 ```
+
+`clank up` makes the interface's access token itself and opens the signed-in link, so there is nothing to copy. Stopping it stops both.
 
 Both protect themselves the same way: loopback only, a token per run, and requests with an unexpected `Host` header are refused, so a web page you visit cannot reach them.
 
