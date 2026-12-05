@@ -1,0 +1,31 @@
+# clank@home opts in to its own donated work.
+# Format: docs/manifest.md
+schema = 1
+
+[project]
+summary = "Donate leftover AI subscription headroom to open source projects that asked for it"
+contact = "@crashtestbrandt"
+
+[policy]
+max_open_prs = 2
+claim_ttl_hours = 24
+max_attempts = 2
+
+[agent]
+instructions = """
+This is a Rust project: a library (src/lib.rs and its modules) and a binary (src/main.rs, src/ui.rs).
+Keep changes minimal and match the surrounding style. Format with `cargo fmt`.
+Add a unit test beside the code you change when the behaviour is testable.
+"""
+check = ["cargo test --locked", "cargo fmt --check"]
+network = ["crates.io", "static.crates.io", "index.crates.io"]
+
+[paths]
+deny = ["Cargo.lock", "LICENSE*", "docs/demo/**"]
+
+[work.fix]
+max_diff_lines = 200
+
+[work.triage]
+
+[work.review]

@@ -1,10 +1,10 @@
 # Roadmap
 
-Where clank@home is, and where it is going. Items are ordered by what unblocks the most, not by date.
+Where clank@home is, and where it is going. Three things stand between today's client and one that is useful at scale: **local orchestration**, **dependency management**, and **hosted coordination**. They are built in that order, because each rests on the one before.
 
-## Now: v0.1
+## Today: v0.1
 
-A working donor client, in Rust, that coordinates through GitHub itself.
+A donor client, in Rust, that coordinates through GitHub itself.
 
 - Three kinds of work: fix a labeled issue, reproduce a labeled bug report, review a labeled pull request
 - Project manifests (`clank.toml`), curated registries, and discovery by GitHub topic
@@ -13,53 +13,80 @@ A working donor client, in Rust, that coordinates through GitHub itself.
 - Claims and results as marked GitHub comments, so no server is needed
 - An outbox with three levels of supervision: `dry-run`, `queue`, `auto`
 - Per-project overrides, pause and resume, recovery from interrupted runs, cleanup
-- Shell completion, including outbox entries and projects
 
-## Next: make it trustworthy on real projects
+## First: prove it on a live project
 
-**Prove the GitHub write path.** Run the client against a real opted-in repository, starting with this one, and fix what breaks. Until this is done, v0.1 is a prototype.
+Run the client against a real opted-in repository, starting with this one, and fix what breaks. Nothing below matters until a claim, a pull request and a comment have each been posted to GitHub for real.
 
-**Verify checks independently.** Today a project's `setup` and `check` commands run inside the agent's sandbox, and clank believes the agent's line-by-line report of them. Clank needs a sandbox of its own (Seatbelt on macOS, bubblewrap on Linux) so it can re-run the checks itself after the agent finishes and before anything is posted. That same sandbox would give the Codex adapter a per-domain network allowlist, which it lacks.
+## 1. Local orchestration
 
-**Follow work after it is posted.** A donated pull request is the start of a conversation. Clank should notice review comments and failing CI on pull requests it opened and offer a follow-up unit; record whether each result was merged, closed or ignored; and delete merged branches from the donor's fork.
+Today clank is one serial loop that trusts the agent's sandbox and the agent's own report of its checks. Orchestration makes clank the thing in charge of a unit's whole life on the donor's machine.
 
-**Run in the background properly.** `clank service install` for launchd and systemd, a desktop notification when work is waiting for review or a claim is about to lapse, and immediate claim release on Ctrl-C instead of at the next start.
+**A daemon with a local API.** One long-running `clank` process owns the schedule, the units and every GitHub write. It exposes a small API on the loopback interface, with an event stream. The command line and the web interface are both clients of it; neither holds state, and `config.toml` stays the source of truth.
 
-**Reviews as reviews.** Post review findings as a pull request review with comments anchored to lines, not one long comment.
+**A web interface for scheduling and monitoring.** Optional, served locally, built in Phoenix LiveView. It is the same application as the hosted coordinator, running in a local mode, so the dashboards are written once. It does three jobs: review the outbox (diff, pull request text and check results side by side, then approve), watch a unit move through its phases, and edit windows, budgets and per-project settings. Because it can post under the donor's GitHub identity, it binds to loopback only, requires a session token, and rejects requests with a foreign `Host`.
 
-**More control per project.** A different model or agent per project or per kind of work (a small model for triage, a large one for fixes), and per-kind `setup` and `check` in the manifest.
+**A sandbox clank owns.** Seatbelt on macOS, bubblewrap on Linux. With it, the stages of a unit become steps clank runs itself: setup, baseline, agent, verify, package. The first payoff is independent verification: clank re-runs a project's checks after the agent finishes and before anything is posted, where today it believes the agent.
 
-**Reuse between units.** Keep dependency and build caches per project, inside the sandbox's reach, so every unit does not start by downloading the world.
+**Units that survive.** A unit's state is persisted at each stage, so a laptop going to sleep resumes the work on waking. Today the claim is released and the work is lost.
 
-**Run elsewhere.** Linux first, then Windows. More agents (Gemini CLI and others). More forges (GitLab, Forgejo).
+**Cross-checking.** A second agent or model reviews a fix before it reaches the outbox. Different models make different mistakes, and a donor with two subscriptions can spend the cheaper one on this.
 
-## Later: the coordinator
+**Following work after it is posted.** Notice review comments and failing CI on pull requests clank opened and offer a follow-up unit; record whether each result was merged, closed or ignored; delete merged branches.
 
-Comment-based claims are simple and need no infrastructure, but they are noisy, they cannot stop two donors racing on different issues past a project's cap, and they give nobody credit. A coordinator service, planned in Elixir, takes over those jobs. The manifest format and the client's unit lifecycle do not change; the client gains a second implementation of "find and claim work."
+**Running in the background.** `clank service install` for launchd and systemd, and a desktop notification when work is waiting or a claim is about to lapse.
 
-- **Assignment.** Hand out units, so there are no claim comments and no races
-- **Credit.** Per-donor and per-team statistics, in the Folding@Home tradition: units run, results merged, hours donated
-- **Reputation.** Track how often a donor's or an agent's results are merged, and let projects require a track record before accepting unattended work
-- **A view for maintainers.** What is in flight on their project, what was donated, and a throttle
-- **Abuse handling.** A way to stop sending work to, or accepting work from, bad actors
-- **Signed registries** so a curated list cannot be altered in transit
+Not planned here: running units in parallel. The subscription's rate limit is the bottleneck, not the machine.
 
-## Later: more kinds of work
+## 2. Dependency management
 
-Each needs its own answer to "how does clank check the result without trusting the agent?"
+Getting a stranger's project to build inside a sandbox is the practical limit on which projects clank can help. Today a project's setup must download its dependencies with the agent present and the network open to package registries, and under Codex it cannot download at all.
 
-- Writing tests for named paths
-- Documentation fixes
-- Dependency updates with changelog review
-- Bisecting a regression to the commit that introduced it
-- Long-running jobs split across donors, such as fuzzing or benchmark sweeps
+**Two phases.** Clank runs the project's fetch step in its own sandbox with the network on and no agent present. Then the agent works with the network off entirely, against the fetched dependencies. The agent never has a network, which closes the remaining exfiltration path, and Codex works like Claude. Install scripts still execute during the fetch, so that phase runs sandboxed with no secrets in reach.
+
+**A cache per project.** Keyed by the lockfile's hash, mounted read-only for the agent, so each unit does not start by downloading the world.
+
+**Toolchains.** A project declares the versions it needs (in the manifest, or by pointing at the version file it already has) and clank provides them, so a donor does not need the right Node or Rust installed by hand.
+
+**Per-kind setup.** Separate `setup` and `check` for each kind of work: reproducing a bug rarely needs what a fix needs.
+
+This depends on the sandbox from part 1.
+
+## 3. Hosted coordination
+
+Opt-in, for donors and for projects. Comment-based claims need no infrastructure, but they are noisy, they let two donors exceed a project's cap by racing on different issues, and they give nobody credit. A coordinator, in Elixir on OTP, takes over those jobs. The GitHub-native mode stays as a permanent fallback.
+
+**What it owns.**
+
+- **Assignment by lease.** Hand out units, expire them when a donor disappears, reassign. No claim comments and no races. Leases live in Postgres; processes only watch the clock.
+- **Credit.** Per-donor and per-team statistics, in the Folding@Home tradition: units run, results merged, hours donated.
+- **Reputation.** How often a donor's or an agent's results are merged, so a project can require a track record before accepting unattended work.
+- **A view for maintainers.** What is in flight on their project, what was donated, and a throttle.
+- **Abuse handling.** A way to stop sending work to, or accepting work from, bad actors.
+
+**What it never holds.** Subscription credentials, or write access to anyone's GitHub. Donors keep posting under their own identity. Clients keep reading each manifest from the project's repository, so a compromised coordinator cannot point agents at arbitrary targets.
+
+**How clients talk to it.** Plain HTTPS, with lease renewal as the heartbeat. Donor machines are intermittent by nature, so they do not hold a socket open. Live views are for browsers.
+
+The manifest format and the client's unit lifecycle do not change. The client gains a second implementation of "find and claim work."
+
+## Also
+
+- **Reviews as reviews.** Findings posted as a pull request review with comments anchored to lines, not one long comment.
+- **A model or agent per project or per kind of work.** A small model for triage, a large one for fixes.
+- **Run elsewhere.** Linux, then Windows. More agents. More forges (GitLab, Forgejo).
+- **More kinds of work**, each needing its own answer to "how does clank check the result without trusting the agent?": tests for named paths, documentation fixes, dependency updates, bisecting a regression, and long jobs split across donors such as fuzzing.
+
+## How decisions are recorded
+
+Architectural decisions get a short record in `docs/adr/`. Interfaces other programs depend on (the manifest, the claim protocol, the local API) are specified in `contracts/` before they are built.
 
 ## Open questions
 
-- **Provider terms.** Whether unattended, donated use fits each subscription's terms is unsettled, and it is the question this project depends on most. If a provider offered an explicit way to donate usage, clank should use that instead.
+- **Provider terms.** Whether unattended, donated use fits each subscription's terms is unsettled, and it is the question this project depends on most. A hosted coordinator raises the stakes. If a provider offered an explicit way to donate usage, clank should use that instead.
 - **Is the work good enough?** The measure that matters is the share of donated results maintainers merge or act on. Nothing measures it yet.
-- **Trust in discovered projects.** A topic and a manifest are easy to fake. Stars are a weak filter. What should a project have to show before strangers' agents work on it?
-- **Claim spam.** Anyone can post a claim comment and hold an item until it lapses. The marker names its author, but nothing stops it short of the coordinator.
+- **Trust in discovered projects.** A topic and a manifest are easy to fake, and stars are a weak filter.
+- **Claim spam.** Anyone can post a claim comment and hold an item until it lapses. Only the coordinator stops it.
 
 ## Not planned
 

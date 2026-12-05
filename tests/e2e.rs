@@ -306,3 +306,39 @@ fn donors_shape_work_per_project_and_duplicates_are_not_posted() {
     let err = outbox::submit(&mut entry, &rig.fx.forge, &rig.home).unwrap_err();
     assert!(err.to_string().contains("another donor already delivered"));
 }
+
+#[test]
+fn a_donor_who_owns_the_project_pushes_to_it_directly() {
+    // GitHub will not fork a repository into the account that owns it.
+    let dir = tempfile::tempdir().unwrap();
+    let fx = demo::fixture(dir.path(), "demo").unwrap();
+    // The fixture registers the donor's fork under the same name; point the
+    // project back at its own repository.
+    fx.forge.with(&fx.repo, |r| r.git_url = fx.upstream.display().to_string());
+    let mut cfg = Config::default();
+    cfg.agent.kind = "command".into();
+    cfg.agent.command = demo::agent_command();
+    let home = dir.path().join("home");
+    let agent = agent::build(&cfg.agent, &cfg.sandbox, &home).unwrap();
+    let ctx = Ctx {
+        cfg: &cfg,
+        home: &home,
+        forge: &fx.forge,
+        agent: agent.as_ref(),
+        donor: "demo".into(),
+        progress: &|_| {},
+    };
+    let filter = Filter { kind: Some(WorkKind::Fix), number: None };
+    let unit = work::find_unit(&fx.forge, std::slice::from_ref(&fx.repo), "demo", "command", &cfg, &filter, |_| {})
+        .unwrap()
+        .unwrap();
+    let Outcome::Submitted(entry) = runner::run_unit(&ctx, &unit, Mode::Auto).unwrap() else {
+        panic!("expected a posted fix")
+    };
+
+    let branch = entry.branch.unwrap();
+    let pr = fx.forge.with(&fx.repo, |r| r.created[0].clone());
+    assert_eq!(pr.head, format!("demo:{branch}"));
+    let pushed = git_out(&fx.upstream, &["show", &format!("{branch}:greet.sh")]);
+    assert!(pushed.contains("Hello, "), "the branch landed in the project itself");
+}
