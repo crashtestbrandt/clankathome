@@ -5,7 +5,8 @@
 Most weeks, part of a Claude or Codex subscription resets unspent. Meanwhile maintainers have issues nobody has time to reproduce, pull requests waiting on a first review, and small bugs with obvious fixes. `clank` is a client, in the spirit of [Folding@Home](https://foldingathome.org), that notices when you have usage to spare and spends it on that work.
 
 <p align="center">
-  <img src="docs/demo/overview.svg" alt="Running clank with no arguments shows its wordmark and commands grouped by what you are doing" width="760">
+  <img src="docs/demo/overview.svg" alt="Running clank with no arguments shows its wordmark and commands grouped by what you are doing" width="49%">
+  <img src="docs/ui/dashboard.png" alt="The dashboard with two agents: claude working on a fix while codex is idle, today's and this week's budget, usage bars with a pace mark for each subscription, totals given so far, and recent runs" width="49%">
 </p>
 
 You drive it from the [**command line**](#from-the-command-line) (`clank run`) or from a local [**web interface**](#from-the-web-interface) (`clank up`).
@@ -184,11 +185,7 @@ One command starts the daemon, starts the web interface, and opens it in your br
 
 The interface is for the jobs a terminal does badly.
 
-**Watch.** The dashboard shows what each agent is working on and its phase as it changes, what the last decision to start or hold was and why, your budget, and each subscription's usage against the pace line. Here one agent is working while the other holds back, because its subscription is over pace.
-
-<p align="center">
-  <img src="docs/ui/dashboard.png" alt="The dashboard with two agents: claude working on a fix while codex is idle, today's and this week's budget, usage bars with a pace mark for each subscription, totals given so far, and recent runs" width="860">
-</p>
+**Watch.** The dashboard, pictured in [the introduction](#clankhome), shows what each agent is working on and its phase as it changes, what the last decision to start or hold was and why, your budget, and each subscription's usage against the pace line. Here one agent is working while the other holds back, because its subscription is over pace.
 
 **Review before it posts.** Each outbox entry shows the exact text that will be posted beside the diff, whether clank rebuilt the fix and re-ran its checks, and when the claim lapses. Submit asks once more before anything reaches GitHub.
 
