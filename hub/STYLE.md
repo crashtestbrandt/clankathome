@@ -18,7 +18,7 @@ The text `clank@home`. `clank` wears the brand gradient; `@home` is the text col
 
 ### Palette
 
-**Brand gradient, ember → rose.** Used for the wordmark, the ring around the navigation bar, which travels slowly round it and holds still under `prefers-reduced-motion`, and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
+**Brand gradient, ember → rose.** Used for the wordmark, the 1px ring around the navigation bar, which flows slowly along it and holds still under `prefers-reduced-motion`, and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
 
 | Hex | Name | Token |
 |-----|------|-------|
@@ -159,7 +159,7 @@ The Tailwind `dark:` variant is bound to the attribute: `@custom-variant dark (&
 | Text selection | `primary` at 30% |
 | Focus ring | `primary`, 2px solid, 2px offset |
 | Page-load bar | Ember → rose (`assets/js/app.js`) |
-| Active nav item | `primary` at 18% with a 1px `primary` ring |
+| Active nav item | Text colour at 11% as a fill, with its icon in `primary`. No outline: the bar's ring is the only one |
 
 ### Components
 
