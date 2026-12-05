@@ -131,9 +131,31 @@ clank up
 
 One command starts the daemon, starts the web interface, and opens it in your browser, already signed in. Ctrl-C stops both. On a first run with no config, it writes one for you (in `dry-run`).
 
-`clank up` runs the interface from this repository's `hub/` directory, so for now it needs Elixir installed. Without it, `clank daemon` runs the same loop and API with no interface.
+The interface is for the jobs a terminal does badly.
 
-The web interface is for the jobs a terminal does badly: reading a diff beside the exact text that will be posted before you approve it, watching a unit move through its phases live, and editing your schedule. It holds no state and no credentials. The daemon does all the work and every GitHub call; the interface only asks. Both listen on your machine's loopback address only and require a token.
+**Watch.** The dashboard shows the unit in progress and its phase as it changes, what the last decision to start or hold was and why, your budget, and your subscription usage against the pace line.
+
+<p align="center">
+  <img src="docs/ui/dashboard.png" alt="The dashboard: mode and last decision, the unit in progress, today's and this week's budget, subscription usage bars with a pace mark, totals given so far, and recent runs" width="860">
+</p>
+
+**Review before it posts.** Each outbox entry shows the exact text that will be posted beside the diff, whether clank rebuilt the fix and re-ran its checks, and when the claim lapses. Submit asks once more before anything reaches GitHub.
+
+<p align="center">
+  <img src="docs/ui/outbox.png" alt="An outbox entry: a pending draft fix marked checks re-run, with Submit and Discard, the pull request text on the left and the one-line patch on the right" width="860">
+</p>
+
+**Schedule.** Change the mode, the unit caps, the time windows and the headroom rule. Saving edits your `config.toml` in place, comments included, and applies from the daemon's next check.
+
+<p align="center">
+  <img src="docs/ui/schedule.png" alt="The schedule page: dry run, queue or auto; units per day and week; time windows; reserve and short-window ceiling; and the settings that are edited in the config file" width="860">
+</p>
+
+A fourth page lists your projects and what each offers right now. The screenshots show the interface's built-in example data (`CLANK_HUB_FAKE=1`).
+
+The interface holds no state and no credentials: it is a client of the daemon, which makes every GitHub call. Both listen on the loopback interface only, behind a per-run token.
+
+`clank up` runs the interface from this repository's `hub/` directory, so for now it needs Elixir installed. Without it, `clank daemon` runs the same loop and API with no interface.
 
 ### Tab completion
 

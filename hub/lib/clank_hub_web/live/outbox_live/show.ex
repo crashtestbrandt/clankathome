@@ -286,8 +286,11 @@ defmodule ClankHubWeb.OutboxLive.Show do
                   </dd>
                 </div>
               </dl>
-              <p class="muted text-xs mt-3">
-                The agent ran the project's checks and wrote their results into the text above. clank does not yet re-run them itself, so read them as a claim.
+              <p :if={@entry["verified"] == true} id="checks-note" class="muted text-xs mt-3">
+                The agent ran the project's checks and wrote their results into the text above. clank then rebuilt the change from clean, with no network, and the checks passed again.
+              </p>
+              <p :if={@entry["verified"] != true} id="checks-note" class="muted text-xs mt-3">
+                The agent ran the project's checks and wrote their results into the text above. clank did not re-run them, so read them as a claim.
               </p>
             </.panel>
           </div>
