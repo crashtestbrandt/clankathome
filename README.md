@@ -44,6 +44,10 @@ Download the archive for your machine from the [releases page](https://github.co
 
 The archive holds `clank` and, in a `hub` folder beside it, the web interface with its own runtime. Nothing else needs installing to try it. Keep the two together: `clank up` looks for `hub` next to the executable, so link `clank` into your `PATH` instead of moving it alone.
 
+- **macOS:** the download is not signed by Apple. If macOS refuses to open it, clear the quarantine mark on the unpacked folder: `xattr -dr com.apple.quarantine clank-*`.
+- **Linux:** needs glibc 2.35 or newer, which means Ubuntu 22.04, Debian 12, or later.
+- **Windows:** there is no sandbox clank can use, so fixes are not rebuilt and checked there.
+
 Or build from source, which needs Rust (and Elixir, if you want the web interface):
 
 ```sh
@@ -277,7 +281,8 @@ What is not yet covered is listed in [docs/how-it-works.md](docs/how-it-works.md
 | Fetching dependencies through the allowlist, then building from clean with no network | Run on macOS against four real projects (Cargo and Mix); the sandbox and proxy are tested on Linux in CI |
 | Forking another owner's project, and review work | **Not yet run against live GitHub** (both need a second account) |
 | Linux | The test suite with the sandbox required, a real `cargo fetch` through the proxy with an offline build, and `clank demo`, on x86-64 in CI and on arm64 in a container. **No unit with a real agent yet** |
-| Windows | Built and linted in CI. **Not run** |
+| The download: `clank` with the web interface beside it | Built for all three platforms in CI, where the packaged interface is started and must accept its token. `clank up` run from the Apple Silicon archive with no Elixir installed. The Linux archive started on Ubuntu 22.04 and 24.04 and minimal Debian 12 |
+| Windows | Built and linted in CI, and the packaged interface starts there. **`clank up` and a unit of work have not been run** |
 
 ## More
 
