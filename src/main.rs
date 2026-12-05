@@ -982,7 +982,7 @@ fn run(home: &Path, args: RunArgs) -> Result<()> {
             progress: &progress,
         })
         .collect();
-    let filter = Filter { kind: args.kind, number: args.number };
+    let filter = Filter { kind: args.kind, number: args.number, held: Vec::new() };
     let nap = Duration::from_secs(cfg.budget.poll_minutes.max(1) * 60);
     let names: Vec<&str> = team.iter().map(|a| a.name()).collect();
     ui::header(Face::Busy, &[&format!("@{donor}"), &names.join(" + "), &mode_line(mode)]);
@@ -1032,6 +1032,7 @@ fn run_cycle(
     let with_spinner = |label: &str| *spinner.borrow_mut() = Some(Spinner::quiet(INDENT, label));
     let clear = || drop(spinner.borrow_mut().take());
     let (cfg, home, forge) = (ctxs[0].cfg, ctxs[0].home, ctxs[0].forge);
+    let filter = &Filter { held: Outbox::new(home).held(), ..filter.clone() };
     let several = ctxs.len() > 1;
     let holding = |who: &str, why: &str| {
         let who = if several { format!("{who} ") } else { String::new() };

@@ -93,6 +93,17 @@ impl Outbox {
     }
 
     /// All entries, oldest first.
+    /// The items with a result that is still waiting: held for approval, or
+    /// kept from a dry run.
+    pub fn held(&self) -> Vec<(RepoId, WorkKind, u64)> {
+        self.list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| matches!(e.state, State::Pending | State::DryRun))
+            .map(|e| (e.repo, e.kind, e.number))
+            .collect()
+    }
+
     pub fn list(&self) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
         let Ok(dir) = std::fs::read_dir(&self.dir) else {

@@ -37,7 +37,7 @@ fn rig(script: &str) -> Rig {
 
 impl Rig {
     fn unit(&self, kind: WorkKind) -> Option<Unit> {
-        let filter = Filter { kind: Some(kind), number: None };
+        let filter = Filter { kind: Some(kind), number: None, held: Vec::new() };
         let repos = [self.fx.repo.clone()];
         work::find_unit(&self.fx.forge, &repos, DONOR, "command", &self.cfg, &filter, |_| {}).unwrap()
     }
@@ -336,7 +336,7 @@ fn a_donor_who_owns_the_project_pushes_to_it_directly() {
         donor: "demo".into(),
         progress: &|_| {},
     };
-    let filter = Filter { kind: Some(WorkKind::Fix), number: None };
+    let filter = Filter { kind: Some(WorkKind::Fix), number: None, held: Vec::new() };
     let unit = work::find_unit(&fx.forge, std::slice::from_ref(&fx.repo), "demo", "command", &cfg, &filter, |_| {})
         .unwrap()
         .unwrap();
@@ -591,4 +591,27 @@ fn each_agent_works_under_its_own_name() {
         Outcome::Queued(..)
     ));
     assert_eq!(Ledger::new(&rig.home).entries().unwrap().len(), 2);
+}
+
+#[test]
+fn a_dry_run_result_is_not_produced_again_until_it_is_dealt_with() {
+    let rig = rig(demo::AGENT_SCRIPT);
+    let Outcome::DryRun(mut entry) = rig.run(WorkKind::Fix, Mode::DryRun) else { panic!("expected a dry run") };
+    // A dry run claims nothing, so GitHub still shows the issue as free.
+    assert!(rig.unit(WorkKind::Fix).is_some());
+
+    let repos = [rig.fx.repo.clone()];
+    let find = |filter: &Filter| {
+        work::find_unit(&rig.fx.forge, &repos, DONOR, "command", &rig.cfg, filter, |_| {})
+            .unwrap()
+            .map(|u| u.item.number)
+    };
+    let held = Outbox::new(&rig.home).held();
+    assert_eq!(held, [(rig.fx.repo.clone(), WorkKind::Fix, 7)]);
+    let fixes = Filter { kind: Some(WorkKind::Fix), number: None, held: held.clone() };
+    assert_eq!(find(&fixes), None, "the item with a waiting result is passed over");
+    assert_eq!(find(&Filter { number: Some(7), ..fixes.clone() }), Some(7), "asking for it by number still works");
+
+    outbox::discard(&mut entry, &rig.fx.forge, &rig.home).unwrap();
+    assert!(Outbox::new(&rig.home).held().is_empty(), "discarding the result frees the item");
 }

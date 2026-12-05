@@ -235,7 +235,8 @@ fn cycle(shared: &Shared, name: &str) -> Result<Duration> {
         .into_iter()
         .filter(|repo| !taken.contains(repo))
         .collect();
-    let unit = work::find_unit(&forge, &repos, &ctx.donor, agent.kind(), &cfg, &Filter::default(), |_| {})?;
+    let filter = Filter { held: Outbox::new(&shared.home).held(), ..Filter::default() };
+    let unit = work::find_unit(&forge, &repos, &ctx.donor, agent.kind(), &cfg, &filter, |_| {})?;
     let Some(unit) = unit else {
         idle(format!("no work available across {} project(s)", repos.len()));
         return Ok(nap);
