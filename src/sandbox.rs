@@ -315,6 +315,9 @@ mod tests {
         let sb = Sandbox::new(&dir.join("tree"), &dir.join("scratch"), deny).unwrap();
         match sb.probe() {
             Ok(()) => Some(sb),
+            Err(e) if std::env::var_os("CLANK_REQUIRE_SANDBOX").is_some() => {
+                panic!("a sandbox is required here and does not work: {e:#}")
+            }
             Err(e) => {
                 eprintln!("skipping: no working sandbox here ({e:#})");
                 None

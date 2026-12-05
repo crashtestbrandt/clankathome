@@ -152,6 +152,22 @@ defmodule ClankHubWeb.OutboxLive.Show do
               <span class="muted">{@entry["item_title"]}</span>
               <.tag id="entry-state" tone={Index.state_tone(@entry["state"])}>{@entry["state"]}</.tag>
               <.tag :if={@entry["draft"]} tone={:neutral}>draft</.tag>
+              <.tag
+                :if={@entry["kind"] == "fix" and @entry["verified"] == true}
+                id="entry-verified"
+                tone={:success}
+                title="Clank rebuilt this change from clean and re-ran the project's checks"
+              >
+                checks re-run
+              </.tag>
+              <.tag
+                :if={@entry["kind"] == "fix" and @entry["verified"] == false}
+                id="entry-unverified"
+                tone={:warning}
+                title="The check outcomes are the agent's own report"
+              >
+                checks not re-run
+              </.tag>
             </div>
 
             <dl class="flex flex-wrap gap-x-6 gap-y-1">

@@ -139,6 +139,12 @@ defmodule ClankHubWeb.OutboxLiveTest do
       assert has_element?(view, "#post-title", "<script>alert('title')</script>")
     end
 
+    test "a fix says whether clank re-ran its checks", %{authed: conn} do
+      {:ok, view, _html} = live(conn, ~p"/outbox/#{@id}")
+      assert has_element?(view, "#entry-verified", "checks re-run")
+      refute has_element?(view, "#entry-unverified")
+    end
+
     test "submit asks first, then posts and shows where", %{authed: conn} do
       {:ok, view, _html} = live(conn, ~p"/outbox/#{@id}")
 

@@ -384,9 +384,14 @@ fn sandboxed() -> bool {
     clankathome::deps::set_helper(Path::new(env!("CARGO_BIN_EXE_clank")));
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("tree")).unwrap();
-    clankathome::sandbox::Sandbox::new(&dir.path().join("tree"), &dir.path().join("s"), &[])
-        .and_then(|s| s.probe())
-        .is_ok()
+    let probe = clankathome::sandbox::Sandbox::new(&dir.path().join("tree"), &dir.path().join("s"), &[])
+        .and_then(|s| s.probe());
+    // CI sets this where a sandbox is expected, so a broken one fails the
+    // run instead of quietly skipping these tests.
+    if let (Err(e), Some(_)) = (&probe, std::env::var_os("CLANK_REQUIRE_SANDBOX")) {
+        panic!("a sandbox is required here and does not work: {e:#}");
+    }
+    probe.is_ok()
 }
 
 impl Rig {
