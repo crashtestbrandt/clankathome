@@ -17,18 +17,23 @@ A unit is one attempt at one item: fixing an issue, reproducing a bug report, or
 | **Claim** | clank | Post a claim comment so other donors skip the item. Skipped in `dry-run`. |
 | **Pre-work** | clank, then the agent | Clank makes a clean checkout: fetch, reset, remove every leftover file. For a review it checks out the pull request's head. Then the agent runs the project's `setup` commands, and for a fix runs the checks once to learn what already fails. |
 | **Work** | the agent | The task itself, in the sandbox, with the issue text marked as untrusted. |
-| **Post-work** | the agent, then clank | The agent runs the project's `check` commands and reports each outcome on its own line. Clank then inspects the result itself: the status, the check lines, and the actual change as git sees it. |
+| **Post-work** | the agent, then clank | The agent runs the project's `check` commands and reports each outcome on its own line. Clank then inspects the result itself: the status, the check lines, and the actual change as git sees it. For a fix, it re-runs the checks in its own sandbox. |
 | **Outbox** | clank | A result that passes is written to the outbox with the exact text to be posted. One that fails is abandoned and its claim released. |
 | **Submit** | you, or clank in `auto` | Re-check that the work is still wanted, then push and open the pull request, or post the comment. |
 | **After** | clank | The claim comment becomes the record of the result. The run is added to the ledger, which is what the unit caps count. |
 
 Every agent run counts against your budget, including abandoned ones, because it spent subscription either way.
 
-### Why setup and checks run in the agent's sandbox
+### Who runs a project's commands
 
-A project's `setup` and `check` commands are code from the internet. The agent CLI's sandbox is the one place on your machine built to contain that, so that is where they run. Clank itself never executes anything from a checkout.
+A project's `setup` and `check` commands are code from the internet, so they only ever run inside a sandbox.
 
-The consequence is that check outcomes are reported by the agent. Clank requires a line per command and refuses a fix if any is missing or failing, and the full transcript is kept for you to audit, but it does not re-run them. Giving clank its own sandbox so it can is the first item on the [roadmap](../ROADMAP.md).
+The agent runs them first, inside its CLI's sandbox, as part of doing the work. Then, for a fix, clank runs the `check` commands again itself, in a sandbox of its own (Seatbelt on macOS, bubblewrap on Linux): writes confined to the checkout, credentials unreadable, network off. A fix is only proposed if the checks pass there. The pull request says they were re-run, and the output is kept beside the agent's transcript.
+
+So an agent's claim that the checks pass is not taken on trust. Two limits apply:
+
+- The re-run has no network, so it relies on dependencies the agent's run already fetched. Fetching them in a separate, agent-free step is the next item on the [roadmap](../ROADMAP.md).
+- Where clank has no working sandbox (Windows, or Linux without bubblewrap), it does not run project commands at all. The pull request then says the checks are the agent's own report. Set `sandbox.verify = false` to get that behaviour everywhere.
 
 ## Where things live
 
@@ -42,11 +47,13 @@ Everything clank keeps is under one directory, `~/.clankathome` by default. Set 
 │   └── <id>.json        a finished result and the exact text to post
 ├── logs/
 │   ├── <id>.jsonl       the agent's full transcript for a unit
-│   └── <id>.stderr
+│   ├── <id>.stderr
+│   └── <id>.verify.log  output of the checks when clank re-ran them
 ├── work/
 │   └── <owner>__<repo>/
 │       ├── tree/        the checkout the agent works in
-│       └── git/         the real git directory, outside the agent's reach
+│       ├── git/         the real git directory, outside the agent's reach
+│       └── scratch/     temporary files for clank's own sandbox
 ├── inflight.json        present only while a unit is being worked
 ├── paused               present only while paused
 └── daemon.json          present only while `clank daemon` runs: its port and token
@@ -122,7 +129,9 @@ What remains is what the agent writes: the pull request or comment body. In `dry
 
 ### Known gaps
 
-- **Checks are self-reported**, as described above.
+- **Verification reuses the checkout the agent built in.** An agent that poisoned the build cache could, in principle, make a failing check pass. Rebuilding from clean on every unit is the fix, and waits on dependency caching.
+- **Triage and review results are not verified**; only fixes have checks to re-run.
+- **Clank's own sandbox is tested on macOS only.** The Linux path is written but has not run.
 - **Claude's sandbox is tested on macOS only.** Linux uses a different mechanism and has not been exercised here.
 - **Codex has no per-domain network allowlist**, so the adapter keeps the network off. Projects whose setup must download dependencies will report `blocked` under Codex.
 - **Codex's sandbox does not restrict reads.** The deny-read list is applied only under Claude Code. Under Codex the agent can read what your user can; with the network off, the only place it can put what it reads is its own output.

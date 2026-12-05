@@ -20,13 +20,13 @@ Run the client against a real opted-in repository, starting with this one, and f
 
 ## 1. Local orchestration
 
-Today clank is one serial loop that trusts the agent's sandbox and the agent's own report of its checks. Orchestration makes clank the thing in charge of a unit's whole life on the donor's machine.
+Today clank is mostly one serial loop around the agent. Orchestration makes clank the thing in charge of a unit's whole life on the donor's machine.
 
 **A daemon with a local API.** One long-running `clank` process owns the schedule, the units and every GitHub write. It exposes a small API on the loopback interface, with an event stream. The command line and the web interface are both clients of it; neither holds state, and `config.toml` stays the source of truth.
 
 **A web interface for scheduling and monitoring.** Optional, served locally, built in Phoenix LiveView. It is the same application as the hosted coordinator, running in a local mode, so the dashboards are written once. It does three jobs: review the outbox (diff, pull request text and check results side by side, then approve), watch a unit move through its phases, and edit windows, budgets and per-project settings. Because it can post under the donor's GitHub identity, it binds to loopback only, requires a session token, and rejects requests with a foreign `Host`.
 
-**A sandbox clank owns.** Seatbelt on macOS, bubblewrap on Linux. With it, the stages of a unit become steps clank runs itself: setup, baseline, agent, verify, package. The first payoff is independent verification: clank re-runs a project's checks after the agent finishes and before anything is posted, where today it believes the agent.
+**A sandbox clank owns.** *Started.* Clank now has its own sandbox (Seatbelt on macOS, bubblewrap on Linux) and uses it to re-run a project's checks after the agent finishes, refusing a fix that does not pass there. Still to do: run `setup` and a baseline in it before the agent starts, so every stage of a unit is a step clank runs itself; rebuild from clean so a poisoned build cache cannot fake a pass; and prove the Linux path.
 
 **Units that survive.** A unit's state is persisted at each stage, so a laptop going to sleep resumes the work on waking. Today the claim is released and the work is lost.
 

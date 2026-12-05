@@ -129,6 +129,7 @@ One entry in full. `id` may be any unambiguous part of an entry id.
   "changes": ["greet.sh +1 -1"],
   "claim_expires": "…",
   "result_ref": null,
+  "verified": true,
   "duration_s": 133,
   "patch": "diff --git a/greet.sh b/greet.sh\n…",
   "url": null
@@ -139,6 +140,7 @@ One entry in full. `id` may be any unambiguous part of an entry id.
 | --- | --- |
 | `state` | `dry-run`, `pending`, `submitted` or `discarded` |
 | `body` | Exactly what will be posted, as Markdown. For fixes and reviews it ends with the list of check outcomes the agent reported; there is no separate field for them. Written by an agent from untrusted input: render it escaped |
+| `verified` | Whether the daemon re-ran the project's checks itself and saw them pass |
 | `patch` | The change as a unified diff, for fixes; otherwise `null` |
 | `url` | Where the result was posted, once submitted |
 
