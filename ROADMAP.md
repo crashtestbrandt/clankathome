@@ -26,7 +26,7 @@ Today clank is mostly one serial loop around the agent. Orchestration makes clan
 
 **A web interface for scheduling and monitoring.** Optional, served locally, built in Phoenix LiveView. It is the same application as the hosted coordinator, running in a local mode, so the dashboards are written once. It does three jobs: review the outbox (diff, pull request text and check results side by side, then approve), watch a unit move through its phases, and edit windows, budgets and per-project settings. Because it can post under the donor's GitHub identity, it binds to loopback only, requires a session token, and rejects requests with a foreign `Host`.
 
-**A sandbox clank owns.** *Started.* Clank now has its own sandbox (Seatbelt on macOS, bubblewrap on Linux) and uses it to re-run a project's checks after the agent finishes, refusing a fix that does not pass there. Still to do: run `setup` and a baseline in it before the agent starts, so every stage of a unit is a step clank runs itself; rebuild from clean so a poisoned build cache cannot fake a pass; and prove the Linux path.
+**A sandbox clank owns.** *Started.* Clank now has its own sandbox (Seatbelt on macOS, bubblewrap on Linux) and uses it to re-run a project's checks after the agent finishes, refusing a fix that does not pass there. Still to do: run `setup` and a baseline in it before the agent starts, so every stage of a unit is a step clank runs itself; and rebuild from clean so a poisoned build cache cannot fake a pass.
 
 **Units that survive.** A unit's state is persisted at each stage, so a laptop going to sleep resumes the work on waking. Today the claim is released and the work is lost.
 

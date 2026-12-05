@@ -131,7 +131,7 @@ What remains is what the agent writes: the pull request or comment body. In `dry
 
 - **Verification reuses the checkout the agent built in.** An agent that poisoned the build cache could, in principle, make a failing check pass. Rebuilding from clean on every unit is the fix, and waits on dependency caching.
 - **Triage and review results are not verified**; only fixes have checks to re-run.
-- **Clank's own sandbox is tested on macOS only.** The Linux path is written but has not run.
+- **Clank's own sandbox is tested on macOS and Linux, by the test suite.** A whole unit has only been run on macOS.
 - **Claude's sandbox is tested on macOS only.** Linux uses a different mechanism and has not been exercised here.
 - **Codex has no per-domain network allowlist**, so the adapter keeps the network off. Projects whose setup must download dependencies will report `blocked` under Codex.
 - **Codex's sandbox does not restrict reads.** The deny-read list is applied only under Claude Code. Under Codex the agent can read what your user can; with the network off, the only place it can put what it reads is its own output.
