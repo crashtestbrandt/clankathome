@@ -37,7 +37,7 @@ fn rig(script: &str) -> Rig {
 
 impl Rig {
     fn unit(&self, kind: WorkKind) -> Option<Unit> {
-        let filter = Filter { kind: Some(kind), number: None };
+        let filter = Filter { kind: Some(kind), number: None, held: Vec::new() };
         let repos = [self.fx.repo.clone()];
         work::find_unit(&self.fx.forge, &repos, DONOR, "command", &self.cfg, &filter, |_| {}).unwrap()
     }
@@ -232,7 +232,7 @@ fn an_interrupted_run_releases_its_claim_on_the_next_start() {
         donor: DONOR.into(),
         progress: &|_| {},
     };
-    assert!(runner::recover(&ctx).is_none(), "nothing to recover on a clean start");
+    assert!(runner::recover(&ctx).is_empty(), "nothing to recover on a clean start");
 
     // Simulate a run that claimed an issue and then died: a live claim on
     // GitHub, and the note clank leaves on disk while a unit is in progress.
@@ -250,20 +250,28 @@ fn an_interrupted_run_releases_its_claim_on_the_next_start() {
         number: 7,
         claim_comment: Some(comment),
         agent: "command".into(),
+        slot: "command".into(),
         started: Utc::now(),
     };
-    std::fs::write(rig.home.join("inflight.json"), serde_json::to_string(&note).unwrap()).unwrap();
+    std::fs::create_dir_all(rig.home.join("inflight")).unwrap();
+    std::fs::write(rig.home.join("inflight/command.json"), serde_json::to_string(&note).unwrap()).unwrap();
+    // A note left by a version from before agents had names is found too.
+    let old = serde_json::json!({
+        "repo": rig.fx.repo, "kind": "triage", "number": 12, "claim_comment": null,
+        "agent": "command", "started": Utc::now(),
+    });
+    std::fs::write(rig.home.join("inflight.json"), old.to_string()).unwrap();
     assert!(rig.unit(WorkKind::Fix).is_none(), "the dead run still holds the issue");
 
-    let left = runner::recover(&ctx).expect("the interrupted unit is found");
-    assert_eq!(left.number, 7);
+    let left = runner::recover(&ctx);
+    assert_eq!(left.iter().map(|l| l.number).collect::<Vec<_>>(), [12, 7], "both interrupted units are found");
     assert!(matches!(rig.markers(7).as_slice(), [Marker::Done { outcome: Done::Abandoned, .. }]));
     assert!(rig.unit(WorkKind::Fix).is_some(), "the issue is workable again");
-    assert!(runner::inflight(&rig.home).is_none());
+    assert!(runner::inflight_all(&rig.home).is_empty());
 
     // A finished unit leaves no note behind.
     assert!(matches!(rig.run(WorkKind::Triage, Mode::Queue), Outcome::Queued(..)));
-    assert!(runner::inflight(&rig.home).is_none());
+    assert!(runner::inflight_all(&rig.home).is_empty());
 }
 
 #[test]
@@ -328,7 +336,7 @@ fn a_donor_who_owns_the_project_pushes_to_it_directly() {
         donor: "demo".into(),
         progress: &|_| {},
     };
-    let filter = Filter { kind: Some(WorkKind::Fix), number: None };
+    let filter = Filter { kind: Some(WorkKind::Fix), number: None, held: Vec::new() };
     let unit = work::find_unit(&fx.forge, std::slice::from_ref(&fx.repo), "demo", "command", &cfg, &filter, |_| {})
         .unwrap()
         .unwrap();
@@ -510,4 +518,100 @@ fn setup_reaches_allowed_hosts_through_the_proxy_and_nothing_else() {
     // Without the proxy's address, there is no way out at all.
     let direct = manifest(&format!("curl -sS --max-time 5 --noproxy '*' http://{registry}/"));
     assert!(matches!(deps::fetch(&cfg, &direct, &dirs, &log), Prepared::Failed(_)));
+}
+
+/// A rig with two agents, each a stand-in for a subscription of its own.
+fn two_agents() -> Rig {
+    let mut rig = rig(demo::AGENT_SCRIPT);
+    for name in ["first", "second"] {
+        let mut agent = rig.cfg.agent.clone();
+        // Distinct environments mark them as different accounts.
+        agent.env.insert("CLANK_TEST_ACCOUNT".into(), name.into());
+        rig.cfg.agents.insert(name.into(), agent);
+    }
+    rig.cfg = Config::validated(rig.cfg).unwrap();
+    rig
+}
+
+#[test]
+fn two_agents_never_share_a_project_and_share_the_unit_caps() {
+    let mut rig = two_agents();
+    let repos = vec![rig.fx.repo.clone()];
+    let open = |rig: &Rig, who: &str| runner::open_projects(&rig.cfg, &rig.home, who, &[], repos.clone(), Utc::now());
+    assert_eq!(open(&rig, "first"), repos);
+    assert_eq!(open(&rig, "second"), repos);
+
+    // While `first` works on the project, `second` is not offered it.
+    let note = runner::InFlight {
+        repo: rig.fx.repo.clone(),
+        kind: WorkKind::Fix,
+        number: 7,
+        claim_comment: None,
+        agent: "command".into(),
+        slot: "first".into(),
+        started: Utc::now(),
+    };
+    std::fs::create_dir_all(rig.home.join("inflight")).unwrap();
+    std::fs::write(rig.home.join("inflight/first.json"), serde_json::to_string(&note).unwrap()).unwrap();
+    assert!(open(&rig, "second").is_empty(), "a project being worked is not offered to another agent");
+    assert_eq!(open(&rig, "first"), repos, "an agent's own note does not block it");
+    assert_eq!(runner::inflight_all(&rig.home).len(), 1);
+
+    // A unit in progress counts against the caps before it reaches the ledger.
+    rig.cfg.budget.max_units_per_day = 1;
+    assert!(runner::shared_gate(&rig.cfg, &rig.home, 0, Utc::now()).unwrap().ok);
+    assert!(!runner::shared_gate(&rig.cfg, &rig.home, 1, Utc::now()).unwrap().ok);
+
+    // A donor can keep an agent away from a project.
+    let key = rig.fx.repo.to_string();
+    rig.cfg.project.entry(key).or_default().agents = Some(vec!["second".into()]);
+    std::fs::remove_file(rig.home.join("inflight/first.json")).unwrap();
+    assert!(open(&rig, "first").is_empty());
+    assert_eq!(open(&rig, "second"), repos);
+}
+
+#[test]
+fn each_agent_works_under_its_own_name() {
+    let rig = two_agents();
+    let team = agent::build_team(&rig.cfg, &rig.home).unwrap();
+    assert_eq!(team.iter().map(|a| a.name()).collect::<Vec<_>>(), ["first", "second"]);
+    fn ctx<'a>(rig: &'a Rig, agent: &'a dyn agent::Agent) -> Ctx<'a> {
+        Ctx { cfg: &rig.cfg, home: &rig.home, forge: &rig.fx.forge, agent, donor: DONOR.into(), progress: &|_| {} }
+    }
+    // `second` takes the fix; `first` then finds the issue already claimed
+    // by this donor and moves on to other work.
+    let unit = rig.unit(WorkKind::Fix).unwrap();
+    let outcome = runner::run_unit(&ctx(&rig, team[1].as_ref()), &unit, Mode::Queue).unwrap();
+    assert!(matches!(outcome, Outcome::Queued(..)), "{outcome:?}");
+    assert!(rig.unit(WorkKind::Fix).is_none());
+    assert!(runner::inflight_all(&rig.home).is_empty(), "the note is removed when the unit ends");
+    let triage = rig.unit(WorkKind::Triage).unwrap();
+    assert!(matches!(
+        runner::run_unit(&ctx(&rig, team[0].as_ref()), &triage, Mode::Queue).unwrap(),
+        Outcome::Queued(..)
+    ));
+    assert_eq!(Ledger::new(&rig.home).entries().unwrap().len(), 2);
+}
+
+#[test]
+fn a_dry_run_result_is_not_produced_again_until_it_is_dealt_with() {
+    let rig = rig(demo::AGENT_SCRIPT);
+    let Outcome::DryRun(mut entry) = rig.run(WorkKind::Fix, Mode::DryRun) else { panic!("expected a dry run") };
+    // A dry run claims nothing, so GitHub still shows the issue as free.
+    assert!(rig.unit(WorkKind::Fix).is_some());
+
+    let repos = [rig.fx.repo.clone()];
+    let find = |filter: &Filter| {
+        work::find_unit(&rig.fx.forge, &repos, DONOR, "command", &rig.cfg, filter, |_| {})
+            .unwrap()
+            .map(|u| u.item.number)
+    };
+    let held = Outbox::new(&rig.home).held();
+    assert_eq!(held, [(rig.fx.repo.clone(), WorkKind::Fix, 7)]);
+    let fixes = Filter { kind: Some(WorkKind::Fix), number: None, held: held.clone() };
+    assert_eq!(find(&fixes), None, "the item with a waiting result is passed over");
+    assert_eq!(find(&Filter { number: Some(7), ..fixes.clone() }), Some(7), "asking for it by number still works");
+
+    outbox::discard(&mut entry, &rig.fx.forge, &rig.home).unwrap();
+    assert!(Outbox::new(&rig.home).held().is_empty(), "discarding the result frees the item");
 }

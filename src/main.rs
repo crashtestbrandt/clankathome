@@ -458,6 +458,11 @@ fn completions(shell: Option<String>) -> Result<()> {
 
 // ---------------------------------------------------------------------- init
 
+/// The configured agents' names, for a header.
+fn team_names(cfg: &Config) -> String {
+    cfg.team().iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" + ")
+}
+
 fn init(home: &Path, force: bool) -> Result<()> {
     let path = config_path(home);
     if path.exists() && !force {
@@ -580,31 +585,39 @@ fn doctor(home: &Path) -> Result<()> {
     }
 
     if let Ok(cfg) = &cfg {
-        let custom = cfg.agent.kind == "command";
-        let program = if custom { cfg.agent.command[0].clone() } else { cfg.agent.kind.clone() };
-        let version = version_of(&program);
-        match (&version, custom) {
-            (_, true) => check(true, "agent", &format!("custom command `{program}` (not sandboxed by clank)")),
-            (Some(v), _) => check(true, "agent", &format!("{program} · {v}")),
-            (None, _) => check(false, "agent", &format!("`{program}` is not on PATH")),
-        }
-
-        if (version.is_some() || custom) && cfg.headroom.enabled {
-            let agent = agent::build(&cfg.agent, &cfg.sandbox, home)?;
-            let spin = Spinner::quiet("  ", "reading your subscription usage");
-            let headroom = agent.headroom();
-            spin.finish();
-            match headroom {
-                Ok(Some(h)) => {
-                    let now = Utc::now();
-                    for line in usage_lines(&h, &cfg.headroom, now) {
-                        check(true, "usage", &line);
-                    }
-                    let v = check_headroom(&h, &cfg.headroom, now);
-                    println!("    {} {}", ui::pad("", 9), headroom_line(&v));
+        let team = cfg.team();
+        for (name, agent_cfg) in &team {
+            let custom = agent_cfg.kind == "command";
+            let program = if custom { agent_cfg.command[0].clone() } else { agent_cfg.kind.clone() };
+            let version = version_of(&program);
+            // With several agents, each line says which one it is about.
+            let label = |what: &str| if team.len() > 1 { name.clone() } else { what.to_string() };
+            let model = agent_cfg.resolved_model().map(|m| format!(" · model {m}")).unwrap_or_default();
+            match (&version, custom) {
+                (_, true) => {
+                    check(true, &label("agent"), &format!("custom command `{program}` (not sandboxed by clank)"))
                 }
-                Ok(None) => check(!cfg.headroom.require, "usage", "not reported by this agent; unit caps apply"),
-                Err(e) => check(!cfg.headroom.require, "usage", &format!("{e:#}")),
+                (Some(v), _) => check(true, &label("agent"), &format!("{program} · {v}{model}")),
+                (None, _) => check(false, &label("agent"), &format!("`{program}` is not on PATH")),
+            }
+
+            if (version.is_some() || custom) && cfg.headroom.enabled {
+                let agent = agent::build_named(name, agent_cfg, &cfg.sandbox, home)?;
+                let spin = Spinner::quiet("  ", &format!("reading {name}'s subscription usage"));
+                let headroom = agent.headroom();
+                spin.finish();
+                match headroom {
+                    Ok(Some(h)) => {
+                        let now = Utc::now();
+                        for line in usage_lines(&h, &cfg.headroom, now) {
+                            check(true, "usage", &line);
+                        }
+                        let v = check_headroom(&h, &cfg.headroom, now);
+                        println!("    {} {}", ui::pad("", 9), headroom_line(&v));
+                    }
+                    Ok(None) => check(!cfg.headroom.require, "usage", "not reported by this agent; unit caps apply"),
+                    Err(e) => check(!cfg.headroom.require, "usage", &format!("{e:#}")),
+                }
             }
         }
 
@@ -655,21 +668,26 @@ fn status(home: &Path) -> Result<()> {
 
     let budget = check_budget(&cfg.budget, &entries, now);
     let open = in_windows(&cfg.windows()?, now.with_timezone(&Local));
-    let headroom = if cfg.headroom.enabled {
-        let agent = agent::build(&cfg.agent, &cfg.sandbox, home)?;
-        let spin = Spinner::quiet("  ", "reading your subscription usage");
-        let h = agent.headroom();
-        spin.finish();
-        Some(h)
-    } else {
-        None
-    };
-    let verdict = match &headroom {
-        Some(Ok(Some(h))) => Some(check_headroom(h, &cfg.headroom, now)),
-        _ => None,
+    // Each agent is a subscription of its own, so each has its own usage.
+    let team = agent::build_team(&cfg, home)?;
+    let usage: Vec<(String, Option<Result<Option<Headroom>>>)> = team
+        .iter()
+        .map(|agent| {
+            let read = cfg.headroom.enabled.then(|| {
+                let spin = Spinner::quiet("  ", &format!("reading {}'s subscription usage", agent.name()));
+                let h = agent.headroom();
+                spin.finish();
+                h
+            });
+            (agent.name().to_string(), read)
+        })
+        .collect();
+    let spare = |read: &Option<Result<Option<Headroom>>>| match read {
+        Some(Ok(Some(h))) => check_headroom(h, &cfg.headroom, now).ok,
+        _ => true,
     };
     let pause = paused(home, now);
-    let giving = pause.is_none() && open && budget.ok && verdict.as_ref().is_none_or(|v| v.ok);
+    let giving = pause.is_none() && open && budget.ok && usage.iter().any(|(_, read)| spare(read));
     ui::header(if giving { Face::Happy } else { Face::Asleep }, &["status"]);
 
     match pause {
@@ -684,12 +702,13 @@ fn status(home: &Path) -> Result<()> {
         Some(None) => ui::kv("paused", &format!("{} {}", ui::yellow("until you resume"), ui::dim("· clank resume"))),
         None => {}
     }
-    if let Some(left) = runner::inflight(home) {
+    for (i, left) in runner::inflight_all(home).iter().enumerate() {
         let what = format!("{}#{} ({})", left.repo, left.number, left.kind);
+        let who = if team.len() > 1 { format!("{} on ", left.slot) } else { String::new() };
         ui::kv(
-            "working",
+            if i == 0 { "working" } else { "" },
             &format!(
-                "{what} {}",
+                "{who}{what} {}",
                 ui::dim(&format!("· started {}", left.started.with_timezone(&Local).format("%H:%M")))
             ),
         );
@@ -706,18 +725,21 @@ fn status(home: &Path) -> Result<()> {
         &format!("{}{day}/{dmax} today   {}{week}/{wmax} this week", ui::dots(day, dmax), ui::dots(week, wmax)),
     );
 
-    match &headroom {
-        Some(Ok(Some(h))) => {
-            for (i, line) in usage_lines(h, &cfg.headroom, now).iter().enumerate() {
-                ui::kv(if i == 0 { "usage" } else { "" }, line);
+    for (name, read) in &usage {
+        // With one agent the rows are "usage" and "headroom"; with several,
+        // each agent's rows start with its name.
+        let (first, second) = if usage.len() > 1 { (name.as_str(), "") } else { ("usage", "headroom") };
+        match read {
+            Some(Ok(Some(h))) => {
+                for (i, line) in usage_lines(h, &cfg.headroom, now).iter().enumerate() {
+                    ui::kv(if i == 0 { first } else { "" }, line);
+                }
+                ui::kv(second, &headroom_line(&check_headroom(h, &cfg.headroom, now)));
             }
-            if let Some(v) = &verdict {
-                ui::kv("headroom", &headroom_line(v));
-            }
+            Some(Ok(None)) => ui::kv(first, &ui::dim("usage not reported by this agent; unit caps apply")),
+            Some(Err(e)) => ui::kv(first, &ui::warn(&format!("usage unknown ({e:#})"))),
+            None => ui::kv(first, &ui::dim("usage not checked (headroom.enabled = false)")),
         }
-        Some(Ok(None)) => ui::kv("headroom", &ui::dim("not reported by this agent; unit caps apply")),
-        Some(Err(e)) => ui::kv("headroom", &ui::warn(&format!("unknown ({e:#})"))),
-        None => ui::kv("headroom", &ui::dim("not checked (headroom.enabled = false)")),
     }
 
     if pending > 0 {
@@ -820,7 +842,7 @@ fn projects(home: &Path) -> Result<()> {
     }
     for repo in &found.repos {
         let spin = Spinner::quiet("  ", &format!("looking at {repo}"));
-        let survey = work::survey(&forge, repo, &donor, &cfg.agent.kind, &cfg.kinds_for(repo), Utc::now());
+        let survey = work::survey(&forge, repo, &donor, &cfg.first_kind(), &cfg.kinds_for(repo), Utc::now());
         spin.finish();
         match survey {
             Ok(s) => print_survey(&s),
@@ -938,7 +960,7 @@ fn run(home: &Path, args: RunArgs) -> Result<()> {
             tilde(&config_path(home))
         );
     }
-    let agent = agent::build(&cfg.agent, &cfg.sandbox, home)?;
+    let team = agent::build_team(&cfg, home)?;
     let mode = if args.dry_run { Mode::DryRun } else { cfg.mode };
 
     let spinner: RefCell<Option<Spinner>> = RefCell::new(None);
@@ -947,13 +969,26 @@ fn run(home: &Path, args: RunArgs) -> Result<()> {
             s.set(label);
         }
     };
-    let ctx = Ctx { cfg: &cfg, home, forge: &forge, agent: agent.as_ref(), donor, progress: &progress };
-    let filter = Filter { kind: args.kind, number: args.number };
+    // One context per agent. They take turns: this command works one unit at
+    // a time. The daemon is what works a unit per agent at once.
+    let ctxs: Vec<Ctx> = team
+        .iter()
+        .map(|agent| Ctx {
+            cfg: &cfg,
+            home,
+            forge: &forge,
+            agent: agent.as_ref(),
+            donor: donor.clone(),
+            progress: &progress,
+        })
+        .collect();
+    let filter = Filter { kind: args.kind, number: args.number, held: Vec::new() };
     let nap = Duration::from_secs(cfg.budget.poll_minutes.max(1) * 60);
-    ui::header(Face::Busy, &[&format!("@{}", ctx.donor), agent.kind(), &mode_line(mode)]);
+    let names: Vec<&str> = team.iter().map(|a| a.name()).collect();
+    ui::header(Face::Busy, &[&format!("@{donor}"), &names.join(" + "), &mode_line(mode)]);
 
     // A previous run may have died mid-unit. Let go of what it was holding.
-    if let Some(left) = runner::recover(&ctx) {
+    for left in runner::recover(&ctxs[0]) {
         let what = format!("{}#{} ({})", left.repo, left.number, left.kind);
         println!(
             "  {}  {}",
@@ -962,8 +997,10 @@ fn run(home: &Path, args: RunArgs) -> Result<()> {
         );
     }
 
+    // Whose turn it is. The agent after the one that last worked goes first.
+    let mut turn = 0;
     loop {
-        let worked = match run_cycle(&ctx, &args, &filter, &spinner) {
+        let worked = match run_cycle(&ctxs, &mut turn, &args, &filter, &spinner) {
             Ok(worked) => worked,
             Err(e) => {
                 spinner.borrow_mut().take();
@@ -983,78 +1020,109 @@ fn run(home: &Path, args: RunArgs) -> Result<()> {
     }
 }
 
-/// One pass: gate, find, work. Returns whether a unit was worked.
-fn run_cycle(ctx: &Ctx, args: &RunArgs, filter: &Filter, spinner: &RefCell<Option<Spinner>>) -> Result<bool> {
+/// One pass: gate, find, work. Each agent is tried in turn until one has
+/// usage to spare and finds something. Returns whether a unit was worked.
+fn run_cycle(
+    ctxs: &[Ctx],
+    turn: &mut usize,
+    args: &RunArgs,
+    filter: &Filter,
+    spinner: &RefCell<Option<Spinner>>,
+) -> Result<bool> {
     let with_spinner = |label: &str| *spinner.borrow_mut() = Some(Spinner::quiet(INDENT, label));
     let clear = || drop(spinner.borrow_mut().take());
+    let (cfg, home, forge) = (ctxs[0].cfg, ctxs[0].home, ctxs[0].forge);
+    let filter = &Filter { held: Outbox::new(home).held(), ..filter.clone() };
+    let several = ctxs.len() > 1;
+    let holding = |who: &str, why: &str| {
+        let who = if several { format!("{who} ") } else { String::new() };
+        println!("  {}  {} {who}holding back {}", stamp(), ui::face(Face::Asleep), ui::dim(&format!("· {why}")));
+    };
 
-    let verdict = if args.force {
+    let shared = if args.force {
         Verdict::yes("checks skipped (--force)")
     } else {
-        with_spinner("checking budget and headroom");
-        let v = runner::gate(ctx, Utc::now());
-        clear();
-        v?
+        runner::shared_gate(cfg, home, 0, Utc::now())?
     };
-    if !verdict.ok {
-        println!(
-            "  {}  {} holding back {}",
-            stamp(),
-            ui::face(Face::Asleep),
-            ui::dim(&format!("· {}", verdict.reason))
-        );
+    if !shared.ok {
+        holding("", &shared.reason);
         return Ok(false);
     }
-    println!("  {}  {} {}", stamp(), ui::ok("donating"), ui::dim(&format!("· {}", verdict.reason)));
 
-    let ledger = Ledger::new(ctx.home).entries()?;
+    let ledger = Ledger::new(home).entries()?;
     let pool = match &args.repo {
         Some(r) => registry::Resolved { repos: vec![r.clone()], ..Default::default() },
         None => {
             with_spinner("gathering your projects");
-            let pool = registry::resolve(ctx.cfg, ctx.forge, &ledger);
+            let pool = registry::resolve(cfg, forge, &ledger);
             clear();
             pool.warnings.iter().for_each(|w| println!("{INDENT}{}", ui::warn(w)));
             pool
         }
     };
-    let repos = runner::within_project_caps(ctx.cfg, &ledger, pool.repos.clone(), Utc::now());
-    if repos.is_empty() {
-        println!("  {}  {} no projects to look at right now", stamp(), ui::face(Face::Idle));
-        return Ok(false);
+
+    let mut looked_in = 0;
+    let mut passed = Vec::new();
+    for offset in 0..ctxs.len() {
+        let index = (*turn + offset) % ctxs.len();
+        let ctx = &ctxs[index];
+        let name = ctx.agent.name();
+        let verdict = if args.force {
+            shared.clone()
+        } else {
+            with_spinner(&format!("checking {name}'s headroom"));
+            let v = runner::usage_gate(cfg, ctx.agent, &shared, Utc::now()).0;
+            clear();
+            v
+        };
+        if !verdict.ok {
+            holding(name, &verdict.reason);
+            continue;
+        }
+        let who = if several { format!(" with {name}") } else { String::new() };
+        println!("  {}  {} {}", stamp(), ui::ok(&format!("donating{who}")), ui::dim(&format!("· {}", verdict.reason)));
+
+        let repos = runner::open_projects(cfg, home, name, &ledger, pool.repos.clone(), Utc::now());
+        if repos.is_empty() {
+            continue;
+        }
+        looked_in = looked_in.max(repos.len());
+        with_spinner(&format!("looking for work in {}", ui::plural(repos.len(), "project", "projects")));
+        let found = work::find_unit(forge, &repos, &ctx.donor, ctx.agent.kind(), cfg, filter, |why| passed.push(why));
+        clear();
+        let Some(unit) = found? else { continue };
+
+        announce(&unit);
+        let discovered = pool.discovered.contains(&unit.repo);
+        let mode = if args.dry_run { Mode::DryRun } else { cfg.mode_for(&unit.repo, discovered) };
+        if discovered {
+            println!("{INDENT}{}", ui::dim("found by topic, not on any list you chose"));
+        }
+        *spinner.borrow_mut() = Some(Spinner::start(INDENT, "getting started"));
+        let outcome = runner::run_unit(ctx, &unit, mode);
+        clear();
+        *turn = (index + 1) % ctxs.len();
+        report(&outcome?, forge, home);
+        return Ok(true);
     }
 
-    with_spinner(&format!("looking for work in {}", ui::plural(repos.len(), "project", "projects")));
-    let mut passed = Vec::new();
-    let found =
-        work::find_unit(ctx.forge, &repos, &ctx.donor, ctx.agent.kind(), ctx.cfg, filter, |why| passed.push(why));
-    clear();
+    passed.dedup();
     if args.verbose {
         passed.iter().for_each(|why| println!("{INDENT}{}", ui::dim(&format!("○ {why}"))));
     }
-    let Some(unit) = found? else {
+    if looked_in == 0 {
+        println!("  {}  {} no projects to look at right now", stamp(), ui::face(Face::Idle));
+    } else {
         let hint = if args.verbose || passed.is_empty() { "" } else { " (-v says why)" };
         println!(
             "  {}  {} nothing to do across {}{}",
             stamp(),
             ui::face(Face::Idle),
-            ui::plural(repos.len(), "project", "projects"),
+            ui::plural(looked_in, "project", "projects"),
             ui::dim(hint)
         );
-        return Ok(false);
-    };
-
-    announce(&unit);
-    let discovered = pool.discovered.contains(&unit.repo);
-    let mode = if args.dry_run { Mode::DryRun } else { ctx.cfg.mode_for(&unit.repo, discovered) };
-    if discovered {
-        println!("{INDENT}{}", ui::dim("found by topic, not on any list you chose"));
     }
-    *spinner.borrow_mut() = Some(Spinner::start(INDENT, "getting started"));
-    let outcome = runner::run_unit(ctx, &unit, mode);
-    clear();
-    report(&outcome?, ctx.forge, ctx.home);
-    Ok(true)
+    Ok(false)
 }
 
 // -------------------------------------------------------------------- daemon
@@ -1062,7 +1130,7 @@ fn run_cycle(ctx: &Ctx, args: &RunArgs, filter: &Filter, spinner: &RefCell<Optio
 fn daemon_cmd(home: &Path, port: u16, dry_run: bool) -> Result<()> {
     daemon::serve(home, daemon::Options { port, dry_run, companion: None }, |shared, cfg| {
         let mode = if dry_run { Mode::DryRun } else { cfg.mode };
-        ui::header(Face::Busy, &["daemon", &format!("@{}", shared.donor()), &cfg.agent.kind, &mode_line(mode)]);
+        ui::header(Face::Busy, &["daemon", &format!("@{}", shared.donor()), &team_names(cfg), &mode_line(mode)]);
         ui::kv(
             "local api",
             &format!("http://127.0.0.1:{} {}", shared.port(), ui::dim("· loopback only, token required")),
@@ -1170,7 +1238,7 @@ fn up_cmd(home: &Path, dry_run: bool, no_open: bool, ui_port: u16) -> Result<()>
     let options = daemon::Options { port: 0, dry_run, companion: Some(child.id()) };
     let result = daemon::serve(home, options, |shared, cfg| {
         let mode = if dry_run { Mode::DryRun } else { cfg.mode };
-        ui::header(Face::Busy, &["up", &format!("@{}", shared.donor()), &cfg.agent.kind, &mode_line(mode)]);
+        ui::header(Face::Busy, &["up", &format!("@{}", shared.donor()), &team_names(cfg), &mode_line(mode)]);
         ui::kv("daemon", &format!("running {}", ui::dim("· local API on loopback, token required")));
         ui::kv("interface", &format!("http://127.0.0.1:{ui_port} {}", ui::dim("· starting")));
         println!("\n  {}\n", ui::dim("Ctrl-C stops both."));
@@ -1573,10 +1641,10 @@ fn clean(home: &Path, all: bool) -> Result<()> {
     // A pending fix lives on a branch in its checkout, so those stay.
     let busy: std::collections::HashSet<String> =
         entries.iter().filter(|e| e.state == State::Pending).map(|e| e.repo.slug()).collect();
-    let working = runner::inflight(home).map(|l| l.repo.slug());
+    let working: Vec<String> = runner::inflight_all(home).iter().map(|l| l.repo.slug()).collect();
     for d in std::fs::read_dir(home.join("work")).into_iter().flatten().filter_map(|e| e.ok()) {
         let name = d.file_name().to_string_lossy().into_owned();
-        if !busy.contains(&name) && working.as_deref() != Some(name.as_str()) {
+        if !busy.contains(&name) && !working.contains(&name) {
             freed += dir_size(&d.path());
             let _ = std::fs::remove_dir_all(d.path());
             checkouts += 1;

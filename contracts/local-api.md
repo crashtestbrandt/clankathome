@@ -56,6 +56,15 @@ Everything a dashboard needs in one call. It never contacts GitHub or the agent;
   "version": "0.1.0",
   "donor": "ada",
   "agent": "claude",
+  "agents": [
+    {
+      "name": "claude", "kind": "claude", "model": "opus",
+      "headroom": { "state": "giving", "reason": "…", "as_of": "…", "windows": [] },
+      "gate": { "ok": true, "reason": "…", "as_of": "…" },
+      "unit": { "agent": "claude", "repo": "owner/name", "kind": "fix", "number": 7, "title": "…", "phase": "…", "started": "…" },
+      "next_check_at": null
+    }
+  ],
   "mode": "queue",
   "paused": null,
   "windows": { "open": true, "spec": ["22:00-07:00"] },
@@ -82,13 +91,16 @@ Everything a dashboard needs in one call. It never contacts GitHub or the agent;
 
 | Field | Notes |
 | --- | --- |
+| `agents` | One element per configured agent, in name order. Each agent is a subscription with usage of its own, runs its own loop, and works at most one unit at a time. `headroom`, `gate`, `unit` and `next_check_at` have the same shapes as the top-level fields |
+| `agent`, `headroom`, `gate`, `unit` | The single-agent view, kept for clients written before `agents`: the first agent's kind and usage, a passing gate if any agent has one, and the first unit in progress. A client that knows `agents` should use it |
+| `units` | Every unit in progress, one per working agent |
 | `mode` | `dry-run`, `queue` or `auto` |
 | `paused` | `null`, or `{ "until": <timestamp or null> }`; a null `until` means until resumed |
 | `headroom.state` | `giving`, `holding`, `unknown` (usage could not be read) or `off` (not checked) |
 | `headroom.windows[].elapsed` | Fraction of the window gone; `null` for windows shorter than a day |
 | `gate` | The daemon's last decision on whether to start a unit; `null` before its first check |
 | `unit` | The unit in progress, or `null` |
-| `next_check_at` | When the daemon will next look for work; `null` while a unit is in progress |
+| `next_check_at` | When an idle agent will next look for work; `null` while every agent is working |
 
 ### `GET /v1/ledger?limit=<n>`
 
@@ -172,7 +184,8 @@ The settings a schedule editor shows.
 {
   "path": "/Users/ada/.clankathome/config.toml",
   "mode": "queue",
-  "agent": { "kind": "claude", "model": null, "timeout_minutes": 30 },
+  "agent": { "name": "claude", "kind": "claude", "model": "opus", "timeout_minutes": 30 },
+  "agents": [ { "name": "claude", "kind": "claude", "model": "opus", "timeout_minutes": 30 } ],
   "budget": { "max_units_per_day": 3, "max_units_per_week": 12, "windows": ["22:00-07:00"], "poll_minutes": 20 },
   "headroom": { "enabled": true, "require": false, "reserve": 0.15, "max_short_window": 0.5 },
   "work": { "kinds": ["fix", "triage", "review"] },
@@ -194,6 +207,8 @@ Change settings. Only these fields may be sent; all are optional:
   "work": { "kinds": ["fix", "triage"] }
 }
 ```
+
+`agents` lists every configured agent and `agent` is the first of them. `model` is the model clank will ask for, after defaults, or `null` when the choice is left to the agent's CLI. Agents cannot be changed through this API, and the daemon reads the list when it starts: adding or removing one needs a restart.
 
 The daemon validates the result as a whole and writes it to `config.toml`, keeping the file's comments and layout. Returns the new `GET /v1/config` body, or `422` with nothing written. The change applies from the daemon's next check.
 
@@ -239,7 +254,7 @@ Event ids start again from 1 when the daemon restarts. A client must forget its 
 | `idle` | `{ "reason", "next_check_at" }` | Nothing to do; the daemon is waiting |
 | `notice` | `{ "level", "message" }` | Something a person should see; `level` is `info` or `warning` |
 
-Every `data` object also carries `ts`.
+Every `data` object also carries `ts`. The `gate`, `idle` and `unit.*` events carry `agent`, the name of the agent they are about.
 
 ## Compatibility
 

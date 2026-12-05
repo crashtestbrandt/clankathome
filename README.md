@@ -22,6 +22,7 @@ Two rules shape everything else:
 - [See it first](#see-it-first)
 - [For donors](#for-donors)
   - [Set up](#set-up)
+  - [Choose what you donate from](#choose-what-you-donate-from)
   - [Choose who you donate to](#choose-who-you-donate-to)
   - [What "leftover" means](#what-leftover-means)
   - [From the command line](#from-the-command-line): `clank run`, the outbox, pausing, tab completion
@@ -66,6 +67,18 @@ You need `git`, the [GitHub CLI](https://cli.github.com) signed in (`gh auth log
 </p>
 
 `clank init` writes `~/.clankathome/config.toml`. `clank doctor` checks every dependency and shows whether you have usage to spare right now.
+
+### Choose what you donate from
+
+`clank init` sets up the agent it finds. Each table under `[agents]` is one subscription, and you can list more than one:
+
+```toml
+[agents.claude]
+
+[agents.codex]
+```
+
+Each has its own usage, checked separately, so one with nothing to spare waits while another works. Under `clank up` or `clank daemon`, a unit per agent can be in progress at once; `clank run` gives them turns. Unless you name a `model`, clank asks each agent for the tier below its most capable. Details, including two accounts of one kind, are in [how it works](docs/how-it-works.md#more-than-one-subscription).
 
 ### Choose who you donate to
 
@@ -171,10 +184,10 @@ One command starts the daemon, starts the web interface, and opens it in your br
 
 The interface is for the jobs a terminal does badly.
 
-**Watch.** The dashboard shows the unit in progress and its phase as it changes, what the last decision to start or hold was and why, your budget, and your subscription usage against the pace line.
+**Watch.** The dashboard shows what each agent is working on and its phase as it changes, what the last decision to start or hold was and why, your budget, and each subscription's usage against the pace line. Here one agent is working while the other holds back, because its subscription is over pace.
 
 <p align="center">
-  <img src="docs/ui/dashboard.png" alt="The dashboard: mode and last decision, the unit in progress, today's and this week's budget, subscription usage bars with a pace mark, totals given so far, and recent runs" width="860">
+  <img src="docs/ui/dashboard.png" alt="The dashboard with two agents: claude working on a fix while codex is idle, today's and this week's budget, usage bars with a pace mark for each subscription, totals given so far, and recent runs" width="860">
 </p>
 
 **Review before it posts.** Each outbox entry shows the exact text that will be posted beside the diff, whether clank rebuilt the fix and re-ran its checks, and when the claim lapses. Submit asks once more before anything reaches GitHub.
@@ -189,7 +202,7 @@ The interface is for the jobs a terminal does badly.
   <img src="docs/ui/schedule.png" alt="The schedule page: dry run, queue or auto; units per day and week; time windows; reserve and short-window ceiling; and the settings that are edited in the config file" width="860">
 </p>
 
-A fourth page lists your projects and what each offers right now. The screenshots show the interface's built-in example data (`CLANK_HUB_FAKE=1`).
+A fourth page lists your projects and what each offers right now. The screenshots show the interface's built-in example data (`CLANK_HUB_FAKE=1`, or `team` for two agents).
 
 The interface holds no state and no credentials: it is a client of the daemon, which makes every GitHub call. Both listen on the loopback interface only, behind a per-run token.
 

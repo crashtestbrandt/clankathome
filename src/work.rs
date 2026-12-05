@@ -29,6 +29,11 @@ pub struct Unit {
 pub struct Filter {
     pub kind: Option<WorkKind>,
     pub number: Option<u64>,
+    /// Items the donor already holds a result for and has not posted or
+    /// discarded. They are passed over, unless `number` asks for one by name.
+    /// Without this a dry run, which claims nothing, would work the same
+    /// item again on every pass.
+    pub held: Vec<(RepoId, WorkKind, u64)>,
 }
 
 /// What a donor can do in one project right now.
@@ -191,6 +196,10 @@ pub fn find_unit(
             }
             for Candidate { item, comments, verdict } in items {
                 if filter.number.is_some_and(|n| n != item.number) {
+                    continue;
+                }
+                if filter.number.is_none() && filter.held.iter().any(|h| h == &(repo.clone(), kind, item.number)) {
+                    note(format!("{repo}#{}: a result is already waiting in your outbox", item.number));
                     continue;
                 }
                 match verdict {

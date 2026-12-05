@@ -155,6 +155,11 @@ defmodule ClankHubWeb.ScheduleLive do
 
   # ── Template ─────────────────────────────────────────────────────────
 
+  # A daemon from before agents were listed sends only `agent`.
+  defp agents(%{"agents" => [_ | _] = agents}), do: Enum.filter(agents, &is_map/1)
+  defp agents(%{"agent" => %{} = agent}), do: [agent]
+  defp agents(_), do: []
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -346,14 +351,17 @@ defmodule ClankHubWeb.ScheduleLive do
           </p>
           <dl class="space-y-3">
             <div>
-              <dt class="detail-label">Agent</dt>
-              <dd>
-                {get_in(@config, ["agent", "kind"])}
-                <span :if={get_in(@config, ["agent", "model"])} class="muted">
-                  · {get_in(@config, ["agent", "model"])}
+              <dt class="detail-label">
+                {if length(agents(@config)) > 1, do: "Agents", else: "Agent"}
+              </dt>
+              <dd :for={agent <- agents(@config)} id={"agent-#{agent["name"] || agent["kind"]}"}>
+                {agent["name"] || agent["kind"]}
+                <span :if={agent["name"] not in [nil, agent["kind"]]} class="muted">
+                  · {agent["kind"]}
                 </span>
-                <span :if={get_in(@config, ["agent", "timeout_minutes"])} class="muted">
-                  · stops after {get_in(@config, ["agent", "timeout_minutes"])} minutes
+                <span :if={agent["model"]} class="muted">· {agent["model"]}</span>
+                <span :if={agent["timeout_minutes"]} class="muted">
+                  · stops after {agent["timeout_minutes"]} minutes
                 </span>
               </dd>
             </div>

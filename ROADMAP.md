@@ -38,7 +38,9 @@ Today clank is mostly one serial loop around the agent. Orchestration makes clan
 
 **Running in the background.** `clank service install` for launchd and systemd, and a desktop notification when work is waiting or a claim is about to lapse.
 
-Not planned here: running units in parallel. The subscription's rate limit is the bottleneck, not the machine.
+**Several subscriptions.** *Done.* Each agent in the config is a subscription with usage of its own. The daemon runs a loop per agent, so a unit per agent can be in progress at once; they share the unit caps and never work in one project together. Still to do: caps per agent, and adding or removing an agent without a restart.
+
+Not planned here: more than one unit at a time on one subscription. Its rate limit is the bottleneck, not the machine.
 
 ## 2. Dependency management
 
@@ -79,7 +81,7 @@ The manifest format and the client's unit lifecycle do not change. The client ga
 ## Also
 
 - **Reviews as reviews.** Findings posted as a pull request review with comments anchored to lines, not one long comment.
-- **A model or agent per project or per kind of work.** A small model for triage, a large one for fixes.
+- **A model or agent per kind of work.** A small model for triage, a large one for fixes. A project can already be limited to some agents.
 - **Run elsewhere.** Linux, then Windows. More agents. More forges (GitLab, Forgejo).
 - **More kinds of work**, each needing its own answer to "how does clank check the result without trusting the agent?": tests for named paths, documentation fixes, dependency updates, bisecting a regression, and long jobs split across donors such as fuzzing.
 

@@ -26,7 +26,13 @@ pub enum Mode {
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub mode: Mode,
+    /// The one agent to drive, when `agents` names none.
     pub agent: AgentCfg,
+    /// Agents to drive, by a name of the donor's choosing. Each is a
+    /// subscription to donate from, with usage of its own. When this is
+    /// empty, `agent` is the only one.
+    #[serde(deserialize_with = "named_agents")]
+    pub agents: BTreeMap<String, AgentCfg>,
     pub budget: BudgetCfg,
     pub headroom: HeadroomCfg,
     pub work: WorkCfg,
@@ -73,6 +79,8 @@ pub struct ProjectOverride {
     pub mode: Option<Mode>,
     /// A cap on units for this project alone, within the overall budget.
     pub max_units_per_week: Option<u32>,
+    /// The agents, by name, that may work on this project, instead of all.
+    pub agents: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -91,6 +99,24 @@ pub struct AgentCfg {
     pub command: Vec<String>,
     /// Extra environment variables to pass through to the agent.
     pub env_passthrough: Vec<String>,
+    /// Variables to set for the agent. This is how two agents of one kind
+    /// use different accounts: point each at its own login directory with
+    /// `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
+    pub env: BTreeMap<String, String>,
+}
+
+/// Read `[agents.<name>]` tables. An agent's `kind` defaults to its name, so
+/// `[agents.codex]` needs nothing inside it.
+fn named_agents<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, AgentCfg>, D::Error> {
+    use serde::de::Error;
+    let raw = BTreeMap::<String, toml::Table>::deserialize(d)?;
+    raw.into_iter()
+        .map(|(name, mut table)| {
+            table.entry("kind").or_insert_with(|| toml::Value::String(name.clone()));
+            let agent = table.try_into::<AgentCfg>().map_err(|e| D::Error::custom(format!("[agents.{name}]: {e}")))?;
+            Ok((name, agent))
+        })
+        .collect()
 }
 
 /// The model clank asks for when the config names none: one tier below the
@@ -126,6 +152,7 @@ impl Default for AgentCfg {
             timeout_minutes: 30,
             max_turns: 80,
             command: Vec::new(),
+            env: BTreeMap::new(),
             env_passthrough: Vec::new(),
         }
     }
@@ -303,15 +330,60 @@ impl Config {
         Ok(cfg)
     }
 
-    fn validate(&self) -> Result<()> {
-        match self.agent.kind.as_str() {
-            "claude" | "codex" => {}
-            "command" if !self.agent.command.is_empty() => {}
-            "command" => bail!("agent.kind = \"command\" needs agent.command"),
-            other => bail!("agent.kind `{other}` is not one of claude, codex, command"),
+    /// The agents to drive, each with its name. Never empty.
+    pub fn team(&self) -> Vec<(String, AgentCfg)> {
+        if self.agents.is_empty() {
+            vec![(self.agent.kind.clone(), self.agent.clone())]
+        } else {
+            self.agents.iter().map(|(name, agent)| (name.clone(), agent.clone())).collect()
         }
-        if self.agent.timeout_minutes == 0 {
-            bail!("agent.timeout_minutes must be at least 1");
+    }
+
+    /// Whether the agent called `name` may work on `repo`.
+    /// The kind of the first agent, for questions that need one answer.
+    pub fn first_kind(&self) -> String {
+        self.team().remove(0).1.kind
+    }
+
+    pub fn agent_may_work(&self, name: &str, repo: &RepoId) -> bool {
+        self.overrides(repo).and_then(|o| o.agents.as_ref()).is_none_or(|allowed| allowed.iter().any(|a| a == name))
+    }
+
+    fn validate(&self) -> Result<()> {
+        let team = self.team();
+        for (name, agent) in &team {
+            let at = if self.agents.is_empty() { "agent".to_string() } else { format!("agents.{name}") };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                bail!("[agents.{name}]: a name is letters, digits, hyphens and underscores");
+            }
+            match agent.kind.as_str() {
+                "claude" | "codex" => {}
+                "command" if !agent.command.is_empty() => {}
+                "command" => bail!("{at}.kind = \"command\" needs {at}.command"),
+                other => bail!("{at}.kind `{other}` is not one of claude, codex, command"),
+            }
+            if agent.timeout_minutes == 0 {
+                bail!("{at}.timeout_minutes must be at least 1");
+            }
+        }
+        // Two agents of one kind on one login would draw on one allowance
+        // while clank counted two.
+        for (i, (name, agent)) in team.iter().enumerate() {
+            if let Some((other, _)) =
+                team[..i].iter().find(|(_, a)| a.kind == agent.kind && a.kind != "command" && a.env == agent.env)
+            {
+                bail!(
+                    "[agents.{name}] and [agents.{other}] are both `{}` on the same account: give one an `env` that points at another login",
+                    agent.kind
+                );
+            }
+        }
+        for (repo, o) in &self.project {
+            for a in o.agents.iter().flatten() {
+                if !team.iter().any(|(name, _)| name == a) {
+                    bail!("[project.\"{repo}\"] names agent `{a}`, which is not configured");
+                }
+            }
         }
         self.windows()?;
         for (name, v) in [("reserve", self.headroom.reserve), ("max_short_window", self.headroom.max_short_window)] {
@@ -375,6 +447,7 @@ pub fn clank_home(explicit: Option<PathBuf>) -> Result<PathBuf> {
 
 /// The config written by `clank init`.
 pub fn starter(agent_kind: &str) -> String {
+    let other_kind = if agent_kind == "codex" { "claude" } else { "codex" };
     format!(
         r#"# clank@home donor configuration.
 
@@ -384,11 +457,21 @@ pub fn starter(agent_kind: &str) -> String {
 #   "auto"     claim and post results unattended
 mode = "dry-run"
 
-[agent]
-kind = "{agent_kind}"             # "claude", "codex", or "command"
+# The agents to donate from. Each table is one subscription, with usage of
+# its own; add a table to donate from another. The name after the dot is
+# yours to choose, and is the agent's kind unless `kind` says otherwise.
+[agents.{agent_kind}]
+# kind = "{agent_kind}"           # "claude", "codex", or "command"
 # model = "sonnet"            # unset: one tier below the agent's best (claude: opus,
                               # codex: gpt-6.2-sol). "cli": the CLI's own default.
 timeout_minutes = 30
+
+# [agents.{other_kind}]
+#
+# A second account of the same kind needs its own login directory:
+# [agents.work-claude]
+# kind = "claude"
+# env = {{ CLAUDE_CONFIG_DIR = "/path/to/that/login" }}
 
 [budget]
 max_units_per_day = 3
@@ -466,11 +549,47 @@ mod tests {
     }
 
     #[test]
+    fn several_agents_are_named_tables() {
+        let cfg = Config::parse(
+            r#"
+            [agents.claude]
+            [agents.codex]
+            model = "gpt-6-luna"
+            [agents.work-claude]
+            kind = "claude"
+            env = { CLAUDE_CONFIG_DIR = "/home/ada/.claude-work" }
+            [project."a/b"]
+            agents = ["codex"]
+            "#,
+        )
+        .unwrap();
+        let team = cfg.team();
+        assert_eq!(
+            team.iter().map(|(n, a)| (n.as_str(), a.kind.as_str())).collect::<Vec<_>>(),
+            [("claude", "claude"), ("codex", "codex"), ("work-claude", "claude")]
+        );
+        assert_eq!(team[1].1.resolved_model().as_deref(), Some("gpt-6-luna"));
+        let repo: RepoId = "a/b".parse().unwrap();
+        assert!(cfg.agent_may_work("codex", &repo) && !cfg.agent_may_work("claude", &repo));
+        assert!(cfg.agent_may_work("claude", &"c/d".parse().unwrap()));
+
+        // With no [agents] tables, [agent] is the team.
+        assert_eq!(Config::default().team().len(), 1);
+        // Two agents on one login would spend one allowance twice.
+        let same = Config::parse("[agents.a]\nkind = \"claude\"\n[agents.b]\nkind = \"claude\"\n").unwrap_err();
+        assert!(format!("{same:#}").contains("same account"), "{same:#}");
+        assert!(Config::parse("[agents.x]\nkind = \"nope\"\n").is_err());
+        assert!(Config::parse("[project.\"a/b\"]\nagents = [\"ghost\"]\n").is_err());
+    }
+
+    #[test]
     fn starter_config_parses_and_defaults_to_dry_run() {
         for kind in ["claude", "codex"] {
             let cfg = Config::parse(&starter(kind)).unwrap();
             assert_eq!(cfg.mode, Mode::DryRun);
-            assert_eq!(cfg.agent.kind, kind);
+            let team = cfg.team();
+            assert_eq!(team.len(), 1, "one agent, and the commented example stays a comment");
+            assert_eq!((team[0].0.as_str(), team[0].1.kind.as_str()), (kind, kind));
         }
         assert_eq!(Config::parse("").unwrap().mode, Mode::DryRun);
     }

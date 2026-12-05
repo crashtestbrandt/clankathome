@@ -254,7 +254,54 @@ defmodule ClankHub.Daemon.Fake do
     }
   end
 
+  # CLANK_HUB_FAKE=team shows two agents, one working and one idle.
   defp example_status do
+    status = single_agent_status()
+
+    if System.get_env("CLANK_HUB_FAKE") == "team" do
+      claude =
+        status
+        |> Map.take(["headroom", "gate", "next_check_at"])
+        |> Map.merge(%{
+          "name" => "claude",
+          "kind" => "claude",
+          "model" => "opus",
+          "unit" => Map.put(status["unit"], "agent", "claude")
+        })
+
+      codex = %{
+        "name" => "codex",
+        "kind" => "codex",
+        "model" => "gpt-6.2-sol",
+        "unit" => nil,
+        "next_check_at" => from_now(900),
+        "gate" => %{
+          "ok" => false,
+          "reason" => "primary (168h): 71% used, 69% elapsed",
+          "as_of" => from_now(-120)
+        },
+        "headroom" => %{
+          "state" => "holding",
+          "reason" => "primary (168h): 71% used with 69% of the window elapsed",
+          "as_of" => from_now(-120),
+          "windows" => [
+            %{
+              "name" => "primary (168h)",
+              "utilization" => 0.71,
+              "elapsed" => 0.69,
+              "resets_at" => from_now(2 * 86_400)
+            }
+          ]
+        }
+      }
+
+      Map.merge(status, %{"agents" => [claude, codex], "units" => [claude["unit"]]})
+    else
+      status
+    end
+  end
+
+  defp single_agent_status do
     %{
       "version" => "0.1.0",
       "donor" => "ada",

@@ -8,7 +8,7 @@ if System.get_env("PHX_SERVER") do
   config :clank_hub, ClankHubWeb.Endpoint, server: true
 end
 
-if System.get_env("CLANK_HUB_FAKE") in ~w(1 true yes) do
+if System.get_env("CLANK_HUB_FAKE") in ~w(1 true yes team) do
   config :clank_hub, :daemon, ClankHub.Daemon.Fake
 end
 

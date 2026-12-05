@@ -40,15 +40,30 @@ pub struct AgentRun {
     pub duration: Duration,
 }
 
-pub trait Agent {
+pub trait Agent: Send + Sync {
+    /// What the donor calls this agent. Two agents of one kind have
+    /// different names.
+    fn name(&self) -> &str;
     fn kind(&self) -> &str;
     fn run(&self, req: &AgentRequest) -> Result<AgentRun>;
     /// Current subscription usage, if this agent can report it.
     fn headroom(&self) -> Result<Option<Headroom>>;
 }
 
+/// Every agent the config names, in name order.
+pub fn build_team(cfg: &crate::config::Config, home: &Path) -> Result<Vec<Box<dyn Agent>>> {
+    cfg.team().iter().map(|(name, agent)| build_named(name, agent, &cfg.sandbox, home)).collect()
+}
+
+/// An agent named after its kind.
 pub fn build(cfg: &AgentCfg, sandbox: &SandboxCfg, home: &Path) -> Result<Box<dyn Agent>> {
+    build_named(&cfg.kind, cfg, sandbox, home)
+}
+
+pub fn build_named(name: &str, cfg: &AgentCfg, sandbox: &SandboxCfg, home: &Path) -> Result<Box<dyn Agent>> {
     let common = Common {
+        name: name.to_string(),
+        env: cfg.env.clone().into_iter().collect(),
         model: cfg.resolved_model(),
         timeout: Duration::from_secs(cfg.timeout_minutes * 60),
         env_passthrough: cfg.env_passthrough.clone(),
@@ -59,7 +74,7 @@ pub fn build(cfg: &AgentCfg, sandbox: &SandboxCfg, home: &Path) -> Result<Box<dy
             max_turns: cfg.max_turns,
             deny_read: sandbox.deny_read_paths(),
             loopback: sandbox.loopback,
-            probe_dir: home.join("probe"),
+            probe_dir: home.join("probe").join(name),
         }),
         "codex" => Box::new(Codex { common }),
         "command" => Box::new(CommandAgent { common, argv: cfg.command.clone() }),
@@ -68,6 +83,10 @@ pub fn build(cfg: &AgentCfg, sandbox: &SandboxCfg, home: &Path) -> Result<Box<dy
 }
 
 struct Common {
+    name: String,
+    /// Variables set for this agent, such as the login directory of a
+    /// second account.
+    env: Vec<(String, String)>,
     model: Option<String>,
     timeout: Duration,
     env_passthrough: Vec<String>,
@@ -104,6 +123,7 @@ impl Common {
                 cmd.env(key, v);
             }
         }
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd
     }
 }
@@ -262,6 +282,9 @@ impl Claude {
 }
 
 impl Agent for Claude {
+    fn name(&self) -> &str {
+        &self.common.name
+    }
     fn kind(&self) -> &str {
         "claude"
     }
@@ -390,6 +413,9 @@ fn latest_codex_limits(sessions: &Path) -> Option<Value> {
 }
 
 impl Agent for Codex {
+    fn name(&self) -> &str {
+        &self.common.name
+    }
     fn kind(&self) -> &str {
         "codex"
     }
@@ -431,7 +457,8 @@ impl Agent for Codex {
     /// Codex does not print usage in exec mode, but it records the latest
     /// snapshot in its session files. This is as fresh as the last Codex run.
     fn headroom(&self) -> Result<Option<Headroom>> {
-        let home = match std::env::var_os("CODEX_HOME") {
+        let configured = self.common.env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.into());
+        let home = match configured.or_else(|| std::env::var_os("CODEX_HOME")) {
             Some(h) => PathBuf::from(h),
             None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".codex"),
         };
@@ -450,6 +477,9 @@ struct CommandAgent {
 }
 
 impl Agent for CommandAgent {
+    fn name(&self) -> &str {
+        &self.common.name
+    }
     fn kind(&self) -> &str {
         "command"
     }

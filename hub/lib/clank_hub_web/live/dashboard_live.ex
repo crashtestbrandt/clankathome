@@ -105,15 +105,31 @@ defmodule ClankHubWeb.DashboardLive do
 
   defp budget_tone(budget), do: if(budget_fraction(budget) >= 1, do: :warning, else: :accent)
 
-  defp windows(status) do
-    case get_in(status, ["headroom", "windows"]) do
+  defp windows(agent) do
+    case get_in(agent, ["headroom", "windows"]) do
       list when is_list(list) -> Enum.filter(list, &is_map/1)
       _ -> []
     end
   end
 
+  # Element ids carry the agent's name only when there are several, so a
+  # single agent keeps the plain ids.
+  defp suffix([_one], _agent), do: ""
+  defp suffix(_agents, agent), do: "-#{agent["name"]}"
+
+  defp working(agents), do: Enum.filter(agents, &is_map(&1["unit"]))
+
+  defp soonest_check(agents) do
+    agents
+    |> Enum.map(& &1["next_check_at"])
+    |> Enum.filter(&is_binary/1)
+    |> Enum.min(fn -> nil end)
+  end
+
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :agents, ClankHub.Monitor.agents(assigns.status))
+
     ~H"""
     <Layouts.app flash={@flash} status={@status} daemon={@daemon} current_path={@current_path}>
       <div :if={@status} id="dashboard" class="space-y-4">
@@ -194,28 +210,43 @@ defmodule ClankHubWeb.DashboardLive do
         <div class="grid gap-4 lg:grid-cols-3">
           <%!-- Unit in progress --%>
           <.panel id="unit" title="Now" class="lg:col-span-2">
-            <%= case @status["unit"] do %>
-              <% %{} = unit -> %>
+            <div class="space-y-4">
+              <div
+                :for={agent <- working(@agents)}
+                id={"unit-row#{suffix(@agents, agent)}"}
+              >
                 <div class="flex flex-wrap items-center gap-2">
-                  <.kind_tag kind={unit["kind"]} />
-                  <span class="font-mono text-xs">{Format.ref(unit)}</span>
-                  <span class="font-medium">{unit["title"]}</span>
+                  <span :if={length(@agents) > 1} class="data-pill">{agent["name"]}</span>
+                  <.kind_tag kind={agent["unit"]["kind"]} />
+                  <span class="font-mono text-xs">{Format.ref(agent["unit"])}</span>
+                  <span class="font-medium">{agent["unit"]["title"]}</span>
                 </div>
                 <div class="mt-3 flex items-center gap-2">
                   <span class="live-dot"></span>
-                  <span id="unit-phase">{unit["phase"]}</span>
+                  <span id={"unit-phase#{suffix(@agents, agent)}"}>{agent["unit"]["phase"]}</span>
                   <span class="muted">
-                    · started <.time at={unit["started"]} now={@now} />
+                    · started <.time at={agent["unit"]["started"]} now={@now} />
                   </span>
                 </div>
-              <% _ -> %>
-                <p id="unit-idle">
-                  Nothing in progress.
-                  <span :if={@status["next_check_at"]} class="muted">
-                    Next look for work <.time at={@status["next_check_at"]} now={@now} />
-                  </span>
-                </p>
-            <% end %>
+              </div>
+            </div>
+            <p :if={working(@agents) == []} id="unit-idle">
+              Nothing in progress.
+              <span :if={soonest_check(@agents)} class="muted">
+                Next look for work <.time at={soonest_check(@agents)} now={@now} />
+              </span>
+            </p>
+            <p
+              :if={working(@agents) != [] and length(working(@agents)) < length(@agents)}
+              id="unit-others"
+              class="muted text-xs mt-3"
+            >
+              {(@agents -- working(@agents)) |> Enum.map_join(", ", & &1["name"])} idle.
+              <span :if={soonest_check(@agents -- working(@agents))}>
+                Next look for work
+                <.time at={soonest_check(@agents -- working(@agents))} now={@now} />
+              </span>
+            </p>
 
             <div
               :if={get_in(@status, ["outbox", "pending"]) not in [nil, 0]}
@@ -273,23 +304,39 @@ defmodule ClankHubWeb.DashboardLive do
         <div class="grid gap-4 lg:grid-cols-3">
           <%!-- Subscription usage --%>
           <.panel id="usage" title="Subscription usage" class="lg:col-span-2">
-            <div class="flex flex-wrap items-center gap-2 mb-4">
-              <.tag id="headroom" tone={headroom_tone(get_in(@status, ["headroom", "state"]))}>
-                {headroom_text(get_in(@status, ["headroom", "state"]))}
-              </.tag>
-              <span>{get_in(@status, ["headroom", "reason"])}</span>
-              <span :if={get_in(@status, ["headroom", "as_of"])} class="muted">
-                read <.time at={get_in(@status, ["headroom", "as_of"])} now={@now} />
-              </span>
+            <div class="space-y-6">
+              <div :for={agent <- @agents} id={"usage-agent#{suffix(@agents, agent)}"}>
+                <div class="flex flex-wrap items-center gap-2 mb-4">
+                  <span :if={length(@agents) > 1} class="font-medium">{agent["name"]}</span>
+                  <span :if={length(@agents) > 1 and is_binary(agent["model"])} class="data-pill">
+                    {agent["model"]}
+                  </span>
+                  <.tag
+                    id={"headroom#{suffix(@agents, agent)}"}
+                    tone={headroom_tone(get_in(agent, ["headroom", "state"]))}
+                  >
+                    {headroom_text(get_in(agent, ["headroom", "state"]))}
+                  </.tag>
+                  <span>{get_in(agent, ["headroom", "reason"])}</span>
+                  <span :if={get_in(agent, ["headroom", "as_of"])} class="muted">
+                    read <.time at={get_in(agent, ["headroom", "as_of"])} now={@now} />
+                  </span>
+                </div>
+
+                <.empty :if={windows(agent) == []}>No usage figures yet.</.empty>
+
+                <div class="space-y-5">
+                  <.usage_window
+                    :for={window <- windows(agent)}
+                    window={window}
+                    now={@now}
+                    suffix={suffix(@agents, agent)}
+                  />
+                </div>
+              </div>
             </div>
 
-            <.empty :if={windows(@status) == []}>No usage figures yet.</.empty>
-
-            <div class="space-y-5">
-              <.usage_window :for={window <- windows(@status)} window={window} now={@now} />
-            </div>
-
-            <p :if={windows(@status) != []} class="muted text-xs mt-4">
+            <p :if={Enum.any?(@agents, &(windows(&1) != []))} class="muted text-xs mt-4">
               The vertical mark is how much of the window has gone by. Usage to its left is behind pace: leftover that would otherwise reset unspent.
             </p>
           </.panel>
@@ -371,13 +418,14 @@ defmodule ClankHubWeb.DashboardLive do
 
   attr :window, :map, required: true
   attr :now, :any, required: true
+  attr :suffix, :string, default: ""
 
   defp usage_window(assigns) do
     {tone, pace_label} = Format.pace(assigns.window["utilization"], assigns.window["elapsed"])
     assigns = assign(assigns, tone: tone, pace_label: pace_label)
 
     ~H"""
-    <div id={"window-#{@window["name"]}"}>
+    <div id={"window-#{@window["name"]}#{@suffix}"}>
       <div class="flex flex-wrap items-baseline justify-between gap-x-4 mb-1.5">
         <span class="font-medium">{Format.window_name(@window["name"])}</span>
         <span class="tabular">

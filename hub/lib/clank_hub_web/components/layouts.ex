@@ -40,7 +40,7 @@ defmodule ClankHubWeb.Layouts do
         </nav>
         <div class="flex flex-none items-center gap-3">
           <span :if={@status} class="hidden sm:inline muted text-xs">
-            {@status["donor"]} · {@status["agent"]}
+            {@status["donor"]} · {ClankHub.Monitor.team_label(@status)}
           </span>
           <.theme_toggle />
         </div>
