@@ -1,0 +1,383 @@
+//! One unit of work, end to end.
+//!
+//! ```text
+//! gate ─▶ claim ─▶ pre-work ─▶ work ─▶ post-work ─▶ outbox ─▶ submit
+//!         (public)  checkout,   agent   verify the    hold or   PR or
+//!                   setup       runs    result        post      comment
+//! ```
+//!
+//! Pre-work and post-work commands a project asks for (`agent.setup`,
+//! `agent.check`) run inside the agent's sandbox, because that is the only
+//! sandbox clank has. What clank does itself is on either side of it: a clean
+//! checkout before, and after, an inspection of what was actually produced.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use chrono::{DateTime, Duration, Local, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{Agent, AgentRequest, AgentRun};
+use crate::budget::{Ledger, LedgerEntry, check_budget, check_headroom, in_windows, paused};
+use crate::config::{Config, Mode};
+use crate::forge::Forge;
+use crate::git::Workspace;
+use crate::outbox::{self, Entry, Outbox, State};
+use crate::protocol::{Marker, claim_winner};
+use crate::types::{RepoId, Verdict, WorkKind};
+use crate::work::{self, BRANCH_PREFIX, Unit};
+
+pub struct Ctx<'a> {
+    pub cfg: &'a Config,
+    pub home: &'a Path,
+    pub forge: &'a dyn Forge,
+    pub agent: &'a dyn Agent,
+    pub donor: String,
+    /// Called with a short description as a unit moves through its phases.
+    pub progress: &'a dyn Fn(&str),
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    /// Nothing was posted; the result is in the outbox for inspection.
+    DryRun(Entry),
+    /// Held for the donor. The note says why, if auto-submit was attempted.
+    Queued(Entry, Option<String>),
+    Submitted(Entry),
+    /// The attempt produced nothing worth posting.
+    Abandoned(String),
+    /// Another donor claimed the unit first.
+    LostClaim,
+}
+
+/// Should clank start a unit now? Cheap checks first; the usage probe, which
+/// costs a tiny request, only runs if they pass.
+pub fn gate(ctx: &Ctx, now: DateTime<Utc>) -> Result<Verdict> {
+    match paused(ctx.home, now) {
+        Some(Some(until)) => {
+            let until = until.with_timezone(&Local).format("%a %H:%M");
+            return Ok(Verdict::no(format!("paused until {until} (`clank resume` to continue)")));
+        }
+        Some(None) => return Ok(Verdict::no("paused (`clank resume` to continue)")),
+        None => {}
+    }
+    if !in_windows(&ctx.cfg.windows()?, now.with_timezone(&Local)) {
+        return Ok(Verdict::no("outside the configured donation windows"));
+    }
+    let budget = check_budget(&ctx.cfg.budget, &Ledger::new(ctx.home).entries()?, now);
+    if !budget.ok {
+        return Ok(budget);
+    }
+    if !ctx.cfg.headroom.enabled {
+        return Ok(budget);
+    }
+    let unknown = |why: String| {
+        if ctx.cfg.headroom.require {
+            Verdict::no(format!("{why}, and headroom.require is set"))
+        } else {
+            Verdict::yes(format!("{}; {why}, relying on the unit caps", budget.reason))
+        }
+    };
+    Ok(match ctx.agent.headroom() {
+        Ok(Some(h)) => {
+            let v = check_headroom(&h, &ctx.cfg.headroom, now);
+            if v.ok { Verdict::yes(format!("{}; {}", budget.reason, v.reason)) } else { v }
+        }
+        Ok(None) => unknown("subscription usage is not reported by this agent".into()),
+        Err(e) => unknown(format!("subscription usage could not be read ({e:#})")),
+    })
+}
+
+/// Drop projects that have had their per-project share for the week.
+pub fn within_project_caps(
+    cfg: &Config,
+    ledger: &[LedgerEntry],
+    repos: Vec<RepoId>,
+    now: DateTime<Utc>,
+) -> Vec<RepoId> {
+    let week_ago = now - Duration::days(7);
+    repos
+        .into_iter()
+        .filter(|repo| match cfg.weekly_cap_for(repo) {
+            Some(cap) => (ledger.iter().filter(|e| &e.repo == repo && e.ts > week_ago).count() as u32) < cap,
+            None => true,
+        })
+        .collect()
+}
+
+// ------------------------------------------------------ interrupted attempts
+
+/// A note left on disk while a unit is being worked. If clank is killed, the
+/// laptop sleeps through the claim, or the power goes, the next start finds
+/// it and releases the claim instead of leaving the issue blocked.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InFlight {
+    pub repo: RepoId,
+    pub kind: WorkKind,
+    pub number: u64,
+    pub claim_comment: Option<u64>,
+    pub agent: String,
+    pub started: DateTime<Utc>,
+}
+
+fn inflight_path(home: &Path) -> PathBuf {
+    home.join("inflight.json")
+}
+
+pub fn inflight(home: &Path) -> Option<InFlight> {
+    serde_json::from_str(&std::fs::read_to_string(inflight_path(home)).ok()?).ok()
+}
+
+/// Clean up after an attempt that never finished. Returns what was found.
+pub fn recover(ctx: &Ctx) -> Option<InFlight> {
+    let left = inflight(ctx.home)?;
+    if let Some(comment) = left.claim_comment {
+        let _ = outbox::release(ctx.forge, &left.repo, comment, left.kind, &ctx.donor, &left.agent);
+    }
+    let _ = std::fs::remove_file(inflight_path(ctx.home));
+    Some(left)
+}
+
+// --------------------------------------------------------------------- claim
+
+fn claim(ctx: &Ctx, unit: &Unit, now: DateTime<Utc>) -> Result<Option<(u64, DateTime<Utc>)>> {
+    let expires = now + Duration::hours(unit.manifest.policy.claim_ttl_hours as i64);
+    let marker =
+        Marker::Claim { kind: unit.kind, donor: ctx.donor.clone(), agent: ctx.agent.kind().to_string(), expires };
+    let body = format!(
+        "{}\n🤖 **clank@home** · @{}'s `{}` agent is attempting this ({}). Other donors will skip it until {}.",
+        marker.render(),
+        ctx.donor,
+        ctx.agent.kind(),
+        unit.kind,
+        expires.format("%b %-d %H:%M UTC")
+    );
+    (ctx.progress)("claiming it on GitHub");
+    let id = ctx.forge.post_comment(&unit.repo, unit.item.number, &body)?;
+    // Two donors can post at the same moment. Re-read: the earliest claim wins.
+    let comments = ctx.forge.comments(&unit.repo, unit.item.number)?;
+    if claim_winner(&comments, unit.kind, now).is_some_and(|c| c.id == id) {
+        Ok(Some((id, expires)))
+    } else {
+        let _ = ctx.forge.delete_comment(&unit.repo, id);
+        Ok(None)
+    }
+}
+
+// ----------------------------------------------------------------- post-work
+
+/// Four base-36 characters that tell apart attempts at the same item.
+fn short_tag(seconds: i64) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut n = seconds.rem_euclid(36i64.pow(4)) as usize;
+    let mut out = [b'0'; 4];
+    for slot in out.iter_mut().rev() {
+        *slot = DIGITS[n % 36];
+        n /= 36;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { s.chars().take(max - 1).chain(['…']).collect() }
+}
+
+/// Post-work: decide whether the agent's output is something to post.
+/// `Err(reason)` means abandon. Nothing here trusts the agent's prose: the
+/// status and check lines are parsed, and the change is read from git.
+fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut Entry) -> Result<Result<(), String>> {
+    if !run.ok {
+        return Ok(Err(format!("the agent run failed: {}", run.error.as_deref().unwrap_or("unknown error"))));
+    }
+    let Some(report) = work::parse_result(&run.final_text) else {
+        return Ok(Err("the agent did not report a result".into()));
+    };
+    entry.status = report.status.clone();
+    if !work::is_result(unit.kind, &report.status) {
+        return Ok(Err(format!("the agent reported `{}`", report.status)));
+    }
+    if report.body.trim().is_empty() {
+        return Ok(Err("the agent reported a result with no explanation".into()));
+    }
+    let body = work::defang_mentions(&clip_chars(&report.body, 30_000));
+    let checks = work::checks_section(&report);
+    let footer = work::footer(unit.kind, ctx.agent.kind(), &ctx.donor, &entry.label);
+    let tail = if checks.is_empty() { footer } else { format!("{checks}\n{footer}") };
+    let n = unit.item.number;
+
+    if unit.kind != WorkKind::Fix {
+        entry.body = format!("{body}\n\n{tail}");
+        return Ok(Ok(()));
+    }
+
+    let fix = unit.manifest.work.fix.clone().unwrap_or_default();
+    let rules = unit.manifest.path_rules()?;
+    let changes = ws.stage_all()?;
+    if changes.is_empty() {
+        return Ok(Err("the agent reported a fix but changed no files".into()));
+    }
+    if let Some(c) = changes.iter().find(|c| rules.is_denied(&c.path)) {
+        return Ok(Err(format!("the change touches a protected path ({})", c.path)));
+    }
+    if let Some(c) = changes.iter().find(|c| c.binary || c.special) {
+        return Ok(Err(format!("the change adds a binary file, symlink or submodule ({})", c.path)));
+    }
+    let lines: u32 = changes.iter().map(|c| c.added + c.deleted).sum();
+    if lines > fix.max_diff_lines {
+        return Ok(Err(format!("the change is {lines} lines; the project allows {}", fix.max_diff_lines)));
+    }
+    if let Some(unmet) = work::unmet_check(&unit.manifest, &report) {
+        return Ok(Err(unmet));
+    }
+    let title = format!("Fix #{n}: {}", clip_chars(&unit.item.title.replace(['\n', '\r'], " "), 100));
+    ws.commit(
+        &format!(
+            "{title}\n\nWritten by an AI agent ({}) through clank@home, on usage donated by @{}.",
+            ctx.agent.kind(),
+            ctx.donor
+        ),
+        &ctx.donor,
+    )?;
+    entry.title = title;
+    entry.body = format!("Fixes #{n}.\n\n{body}\n\n{tail}");
+    entry.draft = fix.draft;
+    entry.changes = changes.iter().map(|c| format!("{} +{} -{}", c.path, c.added, c.deleted)).collect();
+    Ok(Ok(()))
+}
+
+fn attempt(ctx: &Ctx, unit: &Unit, mode: Mode, claimed: Option<(u64, DateTime<Utc>)>) -> Result<Outcome> {
+    let n = unit.item.number;
+    let now = Utc::now();
+    let stamp = now.format("%Y%m%d-%H%M%S").to_string();
+    let id = format!("{}-{}-{n}-{}", unit.repo.name, unit.kind, short_tag(now.timestamp()));
+    let claim_comment = claimed.map(|(id, _)| id);
+
+    // Pre-work: a checkout with nothing left over from earlier runs.
+    (ctx.progress)("preparing a clean checkout");
+    let ws = Workspace::prepare(&ctx.home.join("work"), &unit.repo, &ctx.forge.git_url(&unit.repo))?;
+    let default_head = format!("origin/{}", unit.default_branch);
+    let (branch, base_ref) = match unit.kind {
+        WorkKind::Fix => {
+            let branch = format!("{BRANCH_PREFIX}fix-{n}-{stamp}");
+            ws.checkout_fresh(&branch, &default_head)?;
+            (Some(branch), None)
+        }
+        WorkKind::Triage => {
+            ws.checkout_fresh("clank/scratch", &default_head)?;
+            (None, None)
+        }
+        WorkKind::Review => {
+            let pr = ctx.forge.pr_detail(&unit.repo, n)?;
+            let head = ws.fetch_pr(n)?;
+            ws.checkout_fresh("clank/scratch", &head)?;
+            (None, Some(pr.base_ref))
+        }
+    };
+
+    // Work: the agent, in its sandbox, including the project's setup and checks.
+    let (network, _dropped) = ctx.cfg.sandbox.permitted(&unit.manifest.agent.network);
+    let prompt = work::prompt(unit, &network, base_ref.as_deref())?;
+    let log = ctx.home.join("logs").join(format!("{id}.jsonl"));
+    (ctx.progress)(&format!("{} is working on it", ctx.agent.kind()));
+    let run = ctx.agent.run(&AgentRequest { prompt: &prompt, workdir: &ws.tree, network: &network, log: &log })?;
+
+    (ctx.progress)("checking what it produced");
+    let mut entry = Entry {
+        id,
+        created: now,
+        state: if mode == Mode::DryRun { State::DryRun } else { State::Pending },
+        repo: unit.repo.clone(),
+        kind: unit.kind,
+        number: n,
+        item_title: unit.item.title.clone(),
+        status: String::new(),
+        title: String::new(),
+        body: String::new(),
+        agent: ctx.agent.kind().to_string(),
+        donor: ctx.donor.clone(),
+        label: unit.manifest.label(unit.kind).unwrap_or_default(),
+        branch,
+        base: Some(unit.default_branch.clone()),
+        draft: true,
+        changes: Vec::new(),
+        claim_comment,
+        claim_expires: claimed.map(|(_, expires)| expires),
+        result_ref: None,
+        duration_s: run.duration.as_secs(),
+        log,
+    };
+    let verdict = evaluate(ctx, unit, &ws, &run, &mut entry);
+
+    // The run spent subscription whatever came of it, so it always counts.
+    let label = match &verdict {
+        Ok(Ok(())) => match mode {
+            Mode::DryRun => "dry-run",
+            Mode::Queue => "queued",
+            Mode::Auto => "auto",
+        },
+        Ok(Err(_)) => "abandoned",
+        Err(_) => "error",
+    };
+    Ledger::new(ctx.home).append(&LedgerEntry {
+        ts: now,
+        repo: unit.repo.clone(),
+        kind: unit.kind,
+        number: n,
+        agent: ctx.agent.kind().to_string(),
+        outcome: label.to_string(),
+        duration_s: run.duration.as_secs(),
+        cost_usd: run.cost_usd,
+    })?;
+
+    if let Err(reason) = verdict? {
+        if let Some(c) = claim_comment {
+            let _ = outbox::release(ctx.forge, &unit.repo, c, unit.kind, &ctx.donor, ctx.agent.kind());
+        }
+        return Ok(Outcome::Abandoned(reason));
+    }
+
+    Outbox::new(ctx.home).save(&entry)?;
+    Ok(match mode {
+        Mode::DryRun => Outcome::DryRun(entry),
+        Mode::Queue => Outcome::Queued(entry, None),
+        Mode::Auto => {
+            (ctx.progress)("posting the result");
+            match outbox::submit(&mut entry, ctx.forge, ctx.home) {
+                Ok(()) => Outcome::Submitted(entry),
+                // Keep the work: the donor can retry with `clank outbox submit`.
+                Err(e) => Outcome::Queued(entry, Some(format!("{e:#}"))),
+            }
+        }
+    })
+}
+
+/// Work one unit under `mode`. In dry-run mode nothing is posted, not even a claim.
+pub fn run_unit(ctx: &Ctx, unit: &Unit, mode: Mode) -> Result<Outcome> {
+    let claimed = if mode == Mode::DryRun {
+        None
+    } else {
+        match claim(ctx, unit, Utc::now())? {
+            Some(c) => Some(c),
+            None => return Ok(Outcome::LostClaim),
+        }
+    };
+    let note = InFlight {
+        repo: unit.repo.clone(),
+        kind: unit.kind,
+        number: unit.item.number,
+        claim_comment: claimed.map(|(id, _)| id),
+        agent: ctx.agent.kind().to_string(),
+        started: Utc::now(),
+    };
+    std::fs::create_dir_all(ctx.home)?;
+    std::fs::write(inflight_path(ctx.home), serde_json::to_string(&note)?)?;
+
+    let result = attempt(ctx, unit, mode, claimed);
+    if result.is_err()
+        && let Some((c, _)) = claimed
+    {
+        let _ = outbox::release(ctx.forge, &unit.repo, c, unit.kind, &ctx.donor, ctx.agent.kind());
+    }
+    let _ = std::fs::remove_file(inflight_path(ctx.home));
+    result
+}

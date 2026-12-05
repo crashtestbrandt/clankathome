@@ -1,0 +1,24 @@
+[package]
+name = "clankathome"
+version = "0.1.0"
+edition = "2024"
+description = "Donate leftover AI subscription headroom to open source projects that asked for it"
+readme = "README.md"
+repository = "https://github.com/crashtestbrandt/clankathome"
+
+[[bin]]
+name = "clank"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
+globset = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

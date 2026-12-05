@@ -1,0 +1,438 @@
+//! Donor configuration: what to donate, when, and to whom.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::budget::Window;
+use crate::types::{RepoId, WorkKind};
+
+/// How far the client may go without a person looking at the result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Post nothing. Results are written to the outbox for inspection only.
+    #[default]
+    DryRun,
+    /// Claim work publicly, but hold each result until `clank outbox submit`.
+    Queue,
+    /// Claim and post results unattended.
+    Auto,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub mode: Mode,
+    pub agent: AgentCfg,
+    pub budget: BudgetCfg,
+    pub headroom: HeadroomCfg,
+    pub work: WorkCfg,
+    pub sandbox: SandboxCfg,
+    pub projects: ProjectsCfg,
+    pub discover: DiscoverCfg,
+    /// Per-project overrides, keyed by `owner/name`.
+    pub project: BTreeMap<String, ProjectOverride>,
+}
+
+/// The GitHub topic a project adds to be found by any donor.
+pub const DEFAULT_TOPIC: &str = "clankathome";
+
+/// Finding projects nobody listed: public repositories that carry a topic.
+///
+/// A topic is only a way to be found. A discovered project still needs a
+/// valid manifest, and because nobody vetted it, its results are never posted
+/// unattended unless the donor says so for that project by name.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DiscoverCfg {
+    pub enabled: bool,
+    /// Topics to scan. Add narrower ones for a tailored pool.
+    pub topics: Vec<String>,
+    /// Ignore repositories with fewer stars: a cheap filter against throwaways.
+    pub min_stars: u32,
+    /// Most repositories to take per topic.
+    pub limit: u32,
+}
+
+impl Default for DiscoverCfg {
+    fn default() -> Self {
+        DiscoverCfg { enabled: false, topics: vec![DEFAULT_TOPIC.to_string()], min_stars: 10, limit: 30 }
+    }
+}
+
+/// What a donor wants to do differently for one project.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProjectOverride {
+    /// Kinds of work to offer this project, instead of `work.kinds`.
+    pub kinds: Option<Vec<WorkKind>>,
+    /// How much supervision this project's results get, instead of `mode`.
+    pub mode: Option<Mode>,
+    /// A cap on units for this project alone, within the overall budget.
+    pub max_units_per_week: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AgentCfg {
+    /// `claude`, `codex`, or `command`.
+    pub kind: String,
+    pub model: Option<String>,
+    pub timeout_minutes: u64,
+    pub max_turns: u32,
+    /// For `kind = "command"`: argv of a program that reads the prompt on
+    /// stdin, works in the current directory, and prints its final answer.
+    pub command: Vec<String>,
+    /// Extra environment variables to pass through to the agent.
+    pub env_passthrough: Vec<String>,
+}
+
+impl Default for AgentCfg {
+    fn default() -> Self {
+        AgentCfg {
+            kind: "claude".into(),
+            model: None,
+            timeout_minutes: 30,
+            max_turns: 80,
+            command: Vec::new(),
+            env_passthrough: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BudgetCfg {
+    pub max_units_per_day: u32,
+    pub max_units_per_week: u32,
+    /// Local-time windows in which donating is allowed, e.g.
+    /// `"22:00-07:00"` or `"sat,sun 00:00-24:00"`. Empty means any time.
+    pub windows: Vec<String>,
+    /// How long the daemon sleeps when there is nothing to do.
+    pub poll_minutes: u64,
+}
+
+impl Default for BudgetCfg {
+    fn default() -> Self {
+        BudgetCfg { max_units_per_day: 3, max_units_per_week: 12, windows: Vec::new(), poll_minutes: 20 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HeadroomCfg {
+    /// Ask the agent CLI how much of the subscription is used before donating.
+    pub enabled: bool,
+    /// Refuse to donate when usage cannot be read.
+    pub require: bool,
+    /// Fraction of the weekly allowance to keep clear of the usage pace line.
+    pub reserve: f64,
+    /// Do not start a unit when a short (hours-long) window is fuller than this.
+    pub max_short_window: f64,
+}
+
+impl Default for HeadroomCfg {
+    fn default() -> Self {
+        HeadroomCfg { enabled: true, require: false, reserve: 0.15, max_short_window: 0.5 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WorkCfg {
+    /// The kinds of work this donor is willing to do.
+    pub kinds: Vec<WorkKind>,
+}
+
+impl Default for WorkCfg {
+    fn default() -> Self {
+        WorkCfg { kinds: WorkKind::ALL.to_vec() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SandboxCfg {
+    /// Domains a project may ask the sandbox to reach. A manifest's request
+    /// is intersected with this list; anything else is dropped.
+    pub allowed_domains: Vec<String>,
+    /// Extra paths the agent's shell must not read.
+    pub deny_read: Vec<String>,
+}
+
+pub const DEFAULT_ALLOWED_DOMAINS: [&str; 10] = [
+    "crates.io",
+    "static.crates.io",
+    "index.crates.io",
+    "registry.npmjs.org",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "proxy.golang.org",
+    "sum.golang.org",
+    "rubygems.org",
+    "repo.maven.apache.org",
+];
+
+pub const DEFAULT_DENY_READ: [&str; 10] = [
+    "~/.ssh",
+    "~/.aws",
+    "~/.gnupg",
+    "~/.config/gh",
+    "~/.netrc",
+    "~/.docker",
+    "~/.kube",
+    "~/.npmrc",
+    "~/.cargo/credentials.toml",
+    "~/.config/gcloud",
+];
+
+impl Default for SandboxCfg {
+    fn default() -> Self {
+        SandboxCfg {
+            allowed_domains: DEFAULT_ALLOWED_DOMAINS.iter().map(|s| s.to_string()).collect(),
+            deny_read: Vec::new(),
+        }
+    }
+}
+
+impl SandboxCfg {
+    /// The domains a project asked for that this donor permits.
+    pub fn permitted<'a>(&self, requested: &'a [String]) -> (Vec<String>, Vec<&'a str>) {
+        let mut allowed = Vec::new();
+        let mut dropped = Vec::new();
+        for d in requested {
+            if self.allowed_domains.iter().any(|a| a == d) {
+                allowed.push(d.clone());
+            } else {
+                dropped.push(d.as_str());
+            }
+        }
+        (allowed, dropped)
+    }
+
+    pub fn deny_read_paths(&self) -> Vec<String> {
+        DEFAULT_DENY_READ.iter().map(|s| s.to_string()).chain(self.deny_read.iter().cloned()).collect()
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProjectsCfg {
+    /// Projects chosen by the donor. Served before registry projects.
+    pub repos: Vec<RepoId>,
+    /// Curated lists: a local file, or `github:owner/repo[/path/to/registry.toml]`.
+    pub registries: Vec<String>,
+    /// Only take registry projects carrying at least one of these tags.
+    pub tags: Vec<String>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("no config at {} (run `clank init`)", path.display()))?;
+        Self::parse(&text).with_context(|| format!("in {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Config> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validate a config that was built in code rather than parsed.
+    pub fn validated(cfg: Config) -> Result<Config> {
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        match self.agent.kind.as_str() {
+            "claude" | "codex" => {}
+            "command" if !self.agent.command.is_empty() => {}
+            "command" => bail!("agent.kind = \"command\" needs agent.command"),
+            other => bail!("agent.kind `{other}` is not one of claude, codex, command"),
+        }
+        if self.agent.timeout_minutes == 0 {
+            bail!("agent.timeout_minutes must be at least 1");
+        }
+        self.windows()?;
+        for (name, v) in [("reserve", self.headroom.reserve), ("max_short_window", self.headroom.max_short_window)] {
+            if !(0.0..=1.0).contains(&v) {
+                bail!("headroom.{name} must be between 0 and 1");
+            }
+        }
+        if self.work.kinds.is_empty() {
+            bail!("work.kinds is empty: nothing to donate to");
+        }
+        for t in &self.discover.topics {
+            if t.is_empty() || !t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+                bail!("discover.topics entry `{t}` is not a GitHub topic (lowercase letters, digits and hyphens)");
+            }
+        }
+        for key in self.project.keys() {
+            key.parse::<RepoId>().with_context(|| format!("[project.\"{key}\"]"))?;
+        }
+        Ok(())
+    }
+
+    fn overrides(&self, repo: &RepoId) -> Option<&ProjectOverride> {
+        self.project.get(&repo.to_string())
+    }
+
+    /// The kinds of work this donor offers `repo`.
+    pub fn kinds_for(&self, repo: &RepoId) -> Vec<WorkKind> {
+        self.overrides(repo).and_then(|o| o.kinds.clone()).unwrap_or_else(|| self.work.kinds.clone())
+    }
+
+    /// How results for `repo` are handled. A project found by topic search
+    /// is held to `queue` at most, unless it has a mode of its own.
+    pub fn mode_for(&self, repo: &RepoId, discovered: bool) -> Mode {
+        match self.overrides(repo).and_then(|o| o.mode) {
+            Some(explicit) => explicit,
+            None if discovered && self.mode == Mode::Auto => Mode::Queue,
+            None => self.mode,
+        }
+    }
+
+    pub fn weekly_cap_for(&self, repo: &RepoId) -> Option<u32> {
+        self.overrides(repo).and_then(|o| o.max_units_per_week)
+    }
+
+    pub fn windows(&self) -> Result<Vec<Window>> {
+        self.budget.windows.iter().map(|w| Window::parse(w)).collect()
+    }
+}
+
+/// Where config, the ledger, workspaces and the outbox live.
+pub fn clank_home(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(p) = explicit {
+        return Ok(p);
+    }
+    if let Some(p) = std::env::var_os("CLANK_HOME") {
+        return Ok(PathBuf::from(p));
+    }
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(PathBuf::from(home).join(".clankathome"))
+}
+
+/// The config written by `clank init`.
+pub fn starter(agent_kind: &str) -> String {
+    format!(
+        r#"# clank@home donor configuration.
+
+# How far clank may go without you looking:
+#   "dry-run"  post nothing; results land in the outbox for inspection only
+#   "queue"    claim work publicly, hold results until `clank outbox submit <id>`
+#   "auto"     claim and post results unattended
+mode = "dry-run"
+
+[agent]
+kind = "{agent_kind}"             # "claude", "codex", or "command"
+# model = "sonnet"            # leave unset to use the CLI's default
+timeout_minutes = 30
+
+[budget]
+max_units_per_day = 3
+max_units_per_week = 12
+# Local-time windows when donating is allowed; empty means any time.
+# windows = ["22:00-07:00", "sat,sun 00:00-24:00"]
+windows = []
+
+[headroom]
+# "Leftover" means: weekly usage is at least `reserve` below the pace that
+# would spend the allowance exactly at reset, and the short window is under
+# `max_short_window` so you are never locked out when you sit down to work.
+enabled = true
+reserve = 0.15
+max_short_window = 0.5
+require = false               # true: never donate when usage can't be read
+
+[work]
+kinds = ["fix", "triage", "review"]
+
+[projects]
+# Projects you choose. Each must have opted in with a clank.toml manifest.
+repos = []
+# Curated lists: a local registry.toml or "github:owner/repo".
+registries = []
+tags = []                     # only take registry projects with one of these tags
+
+[discover]
+# Also find projects nobody listed: public repos carrying a GitHub topic.
+# They still need a valid manifest, are tried after your picks and registries,
+# and are never posted unattended unless you give them a mode by name below.
+enabled = false
+topics = ["clankathome"]      # add narrower topics for a tailored pool
+min_stars = 10
+
+# Treat one project differently. Anything left out falls back to the settings above.
+# [project."owner/name"]
+# kinds = ["triage"]          # only reproduce bugs for this one
+# mode = "auto"               # trust it enough to post unattended
+# max_units_per_week = 2
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starter_config_parses_and_defaults_to_dry_run() {
+        for kind in ["claude", "codex"] {
+            let cfg = Config::parse(&starter(kind)).unwrap();
+            assert_eq!(cfg.mode, Mode::DryRun);
+            assert_eq!(cfg.agent.kind, kind);
+        }
+        assert_eq!(Config::parse("").unwrap().mode, Mode::DryRun);
+    }
+
+    #[test]
+    fn project_overrides_fall_back_to_the_defaults() {
+        let cfg = Config::parse(
+            "mode = \"queue\"\n[project.\"a/b\"]\nkinds = [\"triage\"]\nmode = \"auto\"\nmax_units_per_week = 2\n",
+        )
+        .unwrap();
+        let (special, other): (RepoId, RepoId) = ("a/b".parse().unwrap(), "c/d".parse().unwrap());
+        assert_eq!(cfg.kinds_for(&special), vec![WorkKind::Triage]);
+        assert_eq!(cfg.mode_for(&special, false), Mode::Auto);
+        assert_eq!(cfg.weekly_cap_for(&special), Some(2));
+        assert_eq!(cfg.kinds_for(&other), WorkKind::ALL.to_vec());
+        assert_eq!(cfg.mode_for(&other, false), Mode::Queue);
+        assert_eq!(cfg.weekly_cap_for(&other), None);
+        assert!(Config::parse("[project.\"not a repo\"]\n").is_err());
+    }
+
+    #[test]
+    fn discovered_projects_are_never_posted_unattended_by_default() {
+        let cfg = Config::parse("mode = \"auto\"\n[project.\"trusted/one\"]\nmode = \"auto\"\n").unwrap();
+        let (found, trusted): (RepoId, RepoId) = ("random/repo".parse().unwrap(), "trusted/one".parse().unwrap());
+        assert_eq!(cfg.mode_for(&found, false), Mode::Auto, "a picked or listed project follows the global mode");
+        assert_eq!(cfg.mode_for(&found, true), Mode::Queue, "a discovered one is held for review");
+        assert_eq!(cfg.mode_for(&trusted, true), Mode::Auto, "unless the donor named it");
+        assert_eq!(Config::default().discover.topics, [DEFAULT_TOPIC]);
+        assert!(!Config::default().discover.enabled);
+        assert!(Config::parse("[discover]\ntopics = [\"Not A Topic\"]\n").is_err());
+    }
+
+    #[test]
+    fn bad_values_are_rejected() {
+        assert!(Config::parse("[agent]\nkind = \"gpt\"\n").is_err());
+        assert!(Config::parse("[agent]\nkind = \"command\"\n").is_err());
+        assert!(Config::parse("[budget]\nwindows = [\"25:00-01:00\"]\n").is_err());
+        assert!(Config::parse("[headroom]\nreserve = 2.0\n").is_err());
+    }
+
+    #[test]
+    fn manifest_domains_are_intersected_with_the_donor_list() {
+        let s = SandboxCfg::default();
+        let req = vec!["crates.io".to_string(), "evil.example".to_string()];
+        let (ok, dropped) = s.permitted(&req);
+        assert_eq!(ok, vec!["crates.io"]);
+        assert_eq!(dropped, vec!["evil.example"]);
+    }
+}

@@ -1,0 +1,118 @@
+# How it works
+
+What happens to a unit of work from start to finish, where everything lives, how work is shaped per project, and what the safety model does and does not cover.
+
+## The life of a unit
+
+A unit is one attempt at one item: fixing an issue, reproducing a bug report, or reviewing a pull request.
+
+```text
+ gate ──▶ find ──▶ claim ──▶ pre-work ──▶ work ──▶ post-work ──▶ outbox ──▶ submit ──▶ after
+```
+
+| Stage | Who does it | What happens |
+| --- | --- | --- |
+| **Gate** | clank | Is clank paused? Inside a time window? Under the unit caps? Does the subscription have usage to spare? Any "no" and nothing starts. |
+| **Find** | clank | Gather projects (picks, registries, discovery), read each manifest, list labeled items, and take the first one that is free. |
+| **Claim** | clank | Post a claim comment so other donors skip the item. Skipped in `dry-run`. |
+| **Pre-work** | clank, then the agent | Clank makes a clean checkout: fetch, reset, remove every leftover file. For a review it checks out the pull request's head. Then the agent runs the project's `setup` commands, and for a fix runs the checks once to learn what already fails. |
+| **Work** | the agent | The task itself, in the sandbox, with the issue text marked as untrusted. |
+| **Post-work** | the agent, then clank | The agent runs the project's `check` commands and reports each outcome on its own line. Clank then inspects the result itself: the status, the check lines, and the actual change as git sees it. |
+| **Outbox** | clank | A result that passes is written to the outbox with the exact text to be posted. One that fails is abandoned and its claim released. |
+| **Submit** | you, or clank in `auto` | Re-check that the work is still wanted, then push and open the pull request, or post the comment. |
+| **After** | clank | The claim comment becomes the record of the result. The run is added to the ledger, which is what the unit caps count. |
+
+Every agent run counts against your budget, including abandoned ones, because it spent subscription either way.
+
+### Why setup and checks run in the agent's sandbox
+
+A project's `setup` and `check` commands are code from the internet. The agent CLI's sandbox is the one place on your machine built to contain that, so that is where they run. Clank itself never executes anything from a checkout.
+
+The consequence is that check outcomes are reported by the agent. Clank requires a line per command and refuses a fix if any is missing or failing, and the full transcript is kept for you to audit, but it does not re-run them. Giving clank its own sandbox so it can is the first item on the [roadmap](../ROADMAP.md).
+
+## Where things live
+
+Everything clank keeps is under one directory, `~/.clankathome` by default. Set `CLANK_HOME` or pass `--home` to move it.
+
+```text
+~/.clankathome/
+├── config.toml          your settings
+├── ledger.jsonl         one line per agent run; what the budget counts
+├── outbox/
+│   └── <id>.json        a finished result and the exact text to post
+├── logs/
+│   ├── <id>.jsonl       the agent's full transcript for a unit
+│   └── <id>.stderr
+├── work/
+│   └── <owner>__<repo>/
+│       ├── tree/        the checkout the agent works in
+│       └── git/         the real git directory, outside the agent's reach
+├── inflight.json        present only while a unit is being worked
+└── paused               present only while paused
+```
+
+An outbox id looks like `greeter-fix-7-l2dw`: repository, kind, item number and a short tag. Any unambiguous part of it works on the command line, and tab completion offers them.
+
+On the project side there is one file, the manifest, at `.github/clank.toml` or `clank.toml`. Nothing else is added to a repository. A fix lives on a `clank/…` branch in your fork.
+
+`clank clean` removes transcripts and finished outbox entries older than 30 days, and checkouts of projects with nothing pending. It never touches pending work, the ledger or the config.
+
+## Shaping work per project
+
+Three layers decide what happens for a given repository. Each narrows the one before.
+
+1. **The project's manifest** says what may be done at all: which kinds of work, under which labels, with what limits, setup and checks.
+2. **Your defaults** say what you offer everyone: `work.kinds`, `mode`, the budget.
+3. **Your per-project overrides** adjust that for one repository:
+
+```toml
+[project."owner/name"]
+kinds = ["triage", "review"]   # never open pull requests here
+mode = "auto"                  # post without waiting for me
+max_units_per_week = 2         # at most this share of my week
+```
+
+The kinds worked for a project are those both sides allow. The mode is your override if there is one, otherwise your default, except that a project found only by topic discovery is held to `queue` at most. `--dry-run` on the command line overrides everything.
+
+Your sandbox allowlist works the same way: a project asks for network domains in its manifest, and gets the ones that are also on your `sandbox.allowed_domains` list.
+
+## Living with it
+
+Clank is meant to run in the background of a machine you also use, so it expects to be interrupted.
+
+- **It stops by itself.** Outside your windows, over your caps, or without usage to spare, `clank run` sleeps and checks again every `budget.poll_minutes`.
+- **You can stop it.** `clank pause 2h` or `clank pause` takes effect in a running `clank run` at its next check. A unit already in progress finishes.
+- **It survives being killed.** While a unit is in progress a note sits in `inflight.json`. If the process dies, the next `clank run` finds the note, releases the claim, and tells you.
+- **It tells you what is waiting.** `clank status` shows pending results and warns when a claim is within six hours of lapsing. A lapsed claim means another donor may take the item; if one delivers first, your copy is not posted.
+- **Catching up is one command.** `clank outbox` lists what was produced while you were away.
+
+Running as a login service and notifying you on the desktop are on the [roadmap](../ROADMAP.md). For now, run `clank run` in a terminal multiplexer or under your own service manager.
+
+## Safety model
+
+The threat is a hostile item: an issue or pull request written to make the agent do something other than the task. The agent reads it, so assume it can be talked into trying. The design limits what trying can achieve.
+
+| If the agent is subverted and tries to… | What stops it |
+| --- | --- |
+| Use your GitHub access | It has none. Clank makes every GitHub call; the agent's environment has no tokens and its sandbox cannot reach GitHub. |
+| Read your secrets | Under Claude Code, its shell cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.docker`, `~/.kube`, `~/.npmrc`, cargo credentials or gcloud config, plus anything in `sandbox.deny_read`, and its file tools cannot read outside the checkout. Codex is weaker here; see the gaps below. |
+| Send data out | The network is off except for package registries the project asked for and you allow. |
+| Change files on your machine | Shell writes are confined to the checkout and a temporary directory. |
+| Run code outside the sandbox later | Clank never executes anything from the checkout. The git directory is outside the tree the agent can write, clank names it explicitly on every git command, and hooks are disabled. |
+| Use your MCP servers, hooks or plugins | Claude Code runs in safe mode with no MCP servers: nothing of yours and nothing the repository ships is loaded. Codex skips your config file and exec rules. |
+| Slip something into the project | A fix that touches CI workflows, the manifest or a denied path, adds a binary, symlink or submodule, or exceeds the size limit is abandoned. Pull requests open as drafts. |
+| Notify or harass people | `@name` mentions in agent-written text are broken before posting. Every result discloses that an agent wrote it. |
+| Burn your subscription | Unit caps, a per-unit timeout, and the headroom rule bound what any run can spend. |
+
+What remains is what the agent writes: the pull request or comment body. In `dry-run` and `queue` modes you read that before it is posted.
+
+### Known gaps
+
+- **Checks are self-reported**, as described above.
+- **Claude's sandbox is tested on macOS only.** Linux uses a different mechanism and has not been exercised here.
+- **Codex has no per-domain network allowlist**, so the adapter keeps the network off. Projects whose setup must download dependencies will report `blocked` under Codex.
+- **Codex's sandbox does not restrict reads.** The deny-read list is applied only under Claude Code. Under Codex the agent can read what your user can; with the network off, the only place it can put what it reads is its own output.
+- **A custom command agent is not sandboxed by clank.** With `agent.kind = "command"` containment is your responsibility.
+- **Reads inside the sandbox are denied by list, not allowed by list.** A secret in a location clank does not know about is readable by the agent's shell, though with the network restricted it has nowhere to send it except its own output.
+- **An allowed package registry is still a network destination.** A subverted agent could, in principle, encode data in requests to one.
+- **Writing to GitHub has not been exercised against the live service.**

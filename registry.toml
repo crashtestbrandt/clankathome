@@ -1,0 +1,18 @@
+# The clank@home curated registry.
+#
+# A registry only points at repositories. Each project's own manifest
+# (.github/clank.toml or clank.toml) stays the authority on what it wants, and
+# a listed project without a valid manifest receives nothing.
+#
+# To add a project: open a pull request adding a [[project]] entry. The
+# project must already have a manifest on its default branch, and the request
+# should come from, or be confirmed by, one of its maintainers.
+#
+# Format: docs/protocol.md#registries
+schema = 1
+name = "clank@home curated"
+
+# [[project]]
+# repo = "owner/name"
+# tags = ["rust", "cli"]            # donors can filter by tag
+# note = "What kind of help is most useful here"

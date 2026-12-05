@@ -1,0 +1,46 @@
+# clank@home project manifest.
+# Commit this as .github/clank.toml (or clank.toml) on your default branch to
+# opt in. Delete it to opt out: clients re-read it before every unit of work.
+# To be found by donors who have not listed you, also add the GitHub topic
+# `clankathome` to the repository.
+schema = 1
+
+[project]
+summary = "One line about what this project is"
+contact = "@your-handle"          # who to ask about donated work here
+
+[policy]
+max_open_prs = 3                  # open donated PRs at once, across all donors
+claim_ttl_hours = 24              # how long one donor may hold an issue
+max_attempts = 2                  # attempts per issue, including abandoned ones
+agents = []                       # e.g. ["claude"]; empty accepts any agent
+
+[agent]
+# Guidance handed to the agent with every unit of work.
+instructions = """
+Keep changes minimal. Match the existing code style.
+"""
+# Pre-work: prepare a fresh checkout. Runs in the sandbox before anything else.
+setup = ["cargo fetch"]
+# Post-work: every one of these must pass, in the sandbox, before a fix is proposed.
+check = ["cargo test"]
+# Domains your build and tests need. Donors only allow well-known package registries.
+network = ["crates.io", "static.crates.io", "index.crates.io"]
+
+[paths]
+# Globs donated changes may not touch. CI workflows and this file are always denied.
+deny = ["Cargo.lock"]
+
+# Each [work.*] table you include turns that kind of work on.
+# Apply the label to an issue or PR to offer it to donors.
+
+[work.fix]                        # labeled issue -> draft pull request
+label = "clank:fix"
+max_diff_lines = 500
+draft = true
+
+[work.triage]                     # labeled bug report -> reproduction report comment
+label = "clank:triage"
+
+[work.review]                     # labeled pull request -> review comment
+label = "clank:review"
