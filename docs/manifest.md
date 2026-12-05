@@ -105,7 +105,7 @@ What that asks of your manifest:
 - **Everything downloaded is downloaded in `setup`.** A check that fetches on first use (`cargo test` with nothing fetched, `npm test` with no `node_modules`) fails. Fetch explicitly: `cargo fetch --locked`, `npm ci`, `mix deps.get`.
 - **`setup` works a second time with no network.** After a fetch, the common tools install from their cache. Clank points them at it (`CARGO_HOME`, `npm_config_cache`, `HEX_HOME`, `PIP_CACHE_DIR`, `GOMODCACHE`, `NUGET_PACKAGES`) and sets their offline switches.
 - **List every host.** A git dependency needs `github.com`, which is not on a donor's default allowlist, so fewer donors can work on a project that needs it.
-- **Tests that connect to a local server** work on Linux donors. On macOS they need the donor to set `sandbox.loopback`, which is off by default.
+- **Tests that connect to a local server** work on Linux donors. On macOS they need the donor to set `sandbox.loopback`, which is off by default. Under Claude Code on macOS the same setting also governs listening on a port, which Mix does to take its build lock, so Elixir projects need it there.
 
 `clank manifest try owner/name` runs steps 1 and 3 on your own machine and reports each command, including any host that was refused. Add `--manifest path/to/clank.toml` to try a manifest before committing it. It runs no agent and posts nothing.
 

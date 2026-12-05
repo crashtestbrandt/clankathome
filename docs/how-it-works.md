@@ -144,7 +144,7 @@ What remains is what the agent writes: the pull request or comment body. In `dry
 ### Known gaps
 
 - **A project's own commands are trusted more than its issues.** `setup` and `check` come from the manifest on the default branch, so a maintainer wrote them, but they are still code from the internet. They run sandboxed, with your credentials unreadable. During the fetch they can reach the allowed registries, and could encode into requests to one anything else your user can read.
-- **On macOS, `sandbox.loopback = true` exposes local services.** It lets a project's commands connect to anything listening on your machine, not only the servers its own tests start. It is off by default, so test suites that need it fail there.
+- **On macOS, `sandbox.loopback = true` exposes local services.** It lets a project's commands, and the agent, connect to anything listening on your machine, not only the servers its own tests start. It is off by default, so test suites that need it fail there. With it off, Claude Code's sandbox also refuses to listen on a port, which Mix needs, so Elixir projects cannot be worked under Claude Code on macOS without it.
 - **Without a sandbox clank can use, the agent fetches.** On Windows, or Linux without bubblewrap, the agent runs setup with the allowed hosts reachable, as before.
 - **Triage and review results are not verified**; only fixes have checks to re-run.
 - **Clank's own sandbox is tested on macOS and Linux, by the test suite.** A whole unit has only been run on macOS.
