@@ -32,7 +32,7 @@ Open that link. It sets a session cookie and removes the token from the address 
 | --- | --- | --- |
 | `CLANK_HUB_PORT` | `4747` | Port to listen on. The address is always `127.0.0.1`. |
 | `CLANK_HOME` | `~/.clankathome` | Where to find the daemon's `daemon.json`. |
-| `CLANK_HUB_FAKE` | unset | `1` uses an in-memory stand-in for the daemon, with example data. |
+| `CLANK_HUB_FAKE` | unset | `1` uses an in-memory stand-in for the daemon, with example data. `team` does the same with two agents. |
 | `SECRET_KEY_BASE` | random per boot | Signs the session cookie. A restart ends every session either way, because the access token changes. |
 
 To look at the interface without a daemon: `CLANK_HUB_FAKE=1 mix phx.server`.
