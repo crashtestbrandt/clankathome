@@ -45,7 +45,50 @@ cp "target/$target/release/$exe" "$out/"
 # Moved, not copied: on Windows the runtime has both `erl` and `erl.exe`,
 # and a file-by-file copy under Git Bash takes them for the same file.
 mv hub/_build/prod/rel/clank_hub "$out/hub"
-cp README.md ROADMAP.md LICENSE LICENSE-APACHE LICENSE-MIT "$out/"
+cp README.md ROADMAP.md LICENSE LICENSE-APACHE LICENSE-MIT THIRD-PARTY.md "$out/"
+
+# The runtime's crypto library is linked against the build machine's
+# OpenSSL: the system's on Linux, Homebrew's on macOS. A machine without
+# that exact library could not start the interface, so a copy travels in
+# the bundle and the crypto library is pointed at it. (On Windows the
+# runtime already carries its own.)
+echo "::group::make the bundle self-contained"
+for nif in "$out"/hub/lib/crypto-*/priv/lib/*.so; do
+  dir=$(dirname "$nif")
+  case "$(uname -s)" in
+    Linux)
+      lib=$(ldd "$nif" | awk '/libcrypto/ {print $3}')
+      [ -n "$lib" ] || continue
+      cp -L "$lib" "$dir/"
+      patchelf --set-rpath '$ORIGIN' "$nif"
+      ldd "$nif" | grep libcrypto
+      ldd "$nif" | grep libcrypto | grep -q "$dir" ||
+        { echo "::error::$nif does not use the bundled OpenSSL"; exit 1; }
+      ;;
+    Darwin)
+      lib=$(otool -L "$nif" | awk '/libcrypto/ {print $1}')
+      [ -n "$lib" ] || continue
+      base=$(basename "$lib")
+      if [ ! -f "$dir/$base" ]; then
+        cp -L "$lib" "$dir/$base"
+        chmod u+w "$dir/$base"
+        install_name_tool -id "@loader_path/$base" "$dir/$base"
+        codesign --force --sign - "$dir/$base"
+      fi
+      install_name_tool -change "$lib" "@loader_path/$base" "$nif"
+      # Changing a binary breaks its signature, and Apple Silicon will not
+      # load an unsigned one.
+      codesign --force --sign - "$nif"
+      ;;
+  esac
+done
+if [ "$(uname -s)" = Darwin ]; then
+  # Nothing in the bundle may point outside the system.
+  stray=$(find "$out/hub" -type f \( -name '*.so' -o -name '*.dylib' -o -name 'beam.smp' \) -exec otool -L {} + |
+    grep -E '^\s+(/opt/|/usr/local/)' || true)
+  [ -z "$stray" ] || { echo "::error::the bundle links outside the system:"; echo "$stray"; exit 1; }
+fi
+echo "::endgroup::"
 
 echo "::group::smoke test"
 "$out/$exe" --version

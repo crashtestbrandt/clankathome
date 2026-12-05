@@ -63,6 +63,10 @@ jobs:
       - name: Install Elixir (macOS)
         if: runner.os == 'macOS'
         run: brew install elixir
+      # To point the bundled runtime at the OpenSSL copy that travels with it.
+      - name: Install patchelf
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq patchelf
 
       # Builds clank and the interface, starts the packaged interface once,
       # and writes the archive with its checksum.
