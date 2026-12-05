@@ -108,10 +108,12 @@ impl Sandbox {
     /// The bubblewrap arguments that precede the command.
     fn bwrap_args(&self) -> Vec<String> {
         let s = |p: &Path| p.display().to_string();
-        let mut args: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-            .iter()
-            .map(|a| a.to_string())
-            .collect();
+        // The whole filesystem read-only, then the two writable directories on
+        // top. /tmp is deliberately left read-only like everything else:
+        // commands get the scratch directory as TMPDIR, and a private /tmp
+        // would make writes "succeed" into a filesystem that is thrown away.
+        let mut args: Vec<String> =
+            ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"].iter().map(|a| a.to_string()).collect();
         for dir in [&self.tree, &self.scratch] {
             args.extend(["--bind".to_string(), s(dir), s(dir)]);
         }
