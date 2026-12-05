@@ -1,7 +1,8 @@
 defmodule ClankHubWeb.Layouts do
   @moduledoc """
   The root document, the app shell every page sits in, and the pieces of
-  chrome they share: wordmark, navigation, theme toggle, flash, and the
+  chrome they share: the floating navigation bar at the bottom of the screen
+  with its wordmark and theme toggle, flash, and the
   full-page state shown when the daemon is not running.
   """
   use ClankHubWeb, :html
@@ -24,31 +25,12 @@ defmodule ClankHubWeb.Layouts do
 
   def app(assigns) do
     ~H"""
-    <header class="bg-base-200 sticky top-0 z-20">
-      <div class="mx-auto max-w-7xl px-4 sm:px-6 h-12 flex items-center gap-4">
-        <.wordmark />
-        <nav id="nav" class="flex flex-1 min-w-0 items-center gap-1 overflow-x-auto">
-          <.nav_link path="/" current={@current_path}>Dashboard</.nav_link>
-          <.nav_link path="/outbox" current={@current_path}>
-            Outbox
-            <span :if={pending(@status) > 0} id="nav-pending" class="nav-count">
-              {pending(@status)}
-            </span>
-          </.nav_link>
-          <.nav_link path="/schedule" current={@current_path}>Schedule</.nav_link>
-          <.nav_link path="/projects" current={@current_path}>Projects</.nav_link>
-        </nav>
-        <div class="flex flex-none items-center gap-3">
-          <span :if={@status} class="hidden sm:inline muted text-xs">
-            {@status["donor"]} · {ClankHub.Monitor.team_label(@status)}
-          </span>
-          <.theme_toggle />
-        </div>
-      </div>
-      <div class="brand-rule"></div>
-    </header>
+    <%!-- No header and no sidebar: the page is the content, and a floating
+         bar at the bottom carries navigation and controls. `pb-28` keeps the
+         end of the page clear of it. --%>
+    <div class="brand-rule"></div>
 
-    <main class="mx-auto max-w-7xl px-4 sm:px-6 py-6">
+    <main class="mx-auto max-w-7xl px-4 sm:px-6 pt-6 pb-28">
       <%= case @daemon do %>
         <% :up -> %>
           {render_slot(@inner_block)}
@@ -59,6 +41,31 @@ defmodule ClankHubWeb.Layouts do
       <% end %>
     </main>
 
+    <nav id="nav" class="pillnav" aria-label="Primary navigation">
+      <.wordmark />
+      <div class="pillnav-items">
+        <.nav_link path="/" current={@current_path} icon="hero-squares-2x2-micro">
+          Dashboard
+        </.nav_link>
+        <.nav_link path="/outbox" current={@current_path} icon="hero-inbox-micro">
+          Outbox
+          <span :if={pending(@status) > 0} id="nav-pending" class="nav-count">
+            {pending(@status)}
+          </span>
+        </.nav_link>
+        <.nav_link path="/schedule" current={@current_path} icon="hero-clock-micro">
+          Schedule
+        </.nav_link>
+        <.nav_link path="/projects" current={@current_path} icon="hero-folder-micro">
+          Projects
+        </.nav_link>
+      </div>
+      <span :if={@status} id="nav-who" class="hidden md:inline muted text-xs whitespace-nowrap">
+        {@status["donor"]} · {ClankHub.Monitor.team_label(@status)}
+      </span>
+      <.theme_toggle />
+    </nav>
+
     <.flash_group flash={@flash} />
     """
   end
@@ -68,6 +75,7 @@ defmodule ClankHubWeb.Layouts do
 
   attr :path, :string, required: true
   attr :current, :string, required: true
+  attr :icon, :string, required: true
   slot :inner_block, required: true
 
   defp nav_link(assigns) do
@@ -83,6 +91,7 @@ defmodule ClankHubWeb.Layouts do
       class={["nav-link", @active && "nav-link-active"]}
       aria-current={@active && "page"}
     >
+      <.icon name={@icon} class="size-4 shrink-0" />
       {render_slot(@inner_block)}
     </.link>
     """
@@ -91,7 +100,7 @@ defmodule ClankHubWeb.Layouts do
   @doc ~S|The wordmark: the text "clank@home" with "clank" in the brand gradient.|
   def wordmark(assigns) do
     ~H"""
-    <a href="/" class="wordmark" aria-label="clank@home"><span class="wordmark-clank">clank</span>@home</a>
+    <a href="/" class="wordmark" aria-label="clank@home" title="Dashboard"><span class="wordmark-clank">clank</span>@home</a>
     """
   end
 

@@ -18,7 +18,7 @@ The text `clank@home`. `clank` wears the brand gradient; `@home` is the text col
 
 ### Palette
 
-**Brand gradient, ember → rose.** Used for the wordmark, the hairline under the header (`.brand-rule`) and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
+**Brand gradient, ember → rose.** Used for the wordmark, the hairline at the top of the page (`.brand-rule`), the hairline along the top of the navigation bar and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
 
 | Hex | Name | Token |
 |-----|------|-------|
@@ -102,7 +102,7 @@ Surfaces. Warm in both themes: no cool greys, no blue-tinted whites.
 | Token | Dark | Light | Role |
 |-------|------|-------|------|
 | `base-100` | `#100e08` | `#fffbf0` | Page |
-| `base-200` | `#0b0a08` | `#f6f1e4` | Chrome: the header |
+| `base-200` | `#0b0a08` | `#f6f1e4` | Chrome: the navigation bar |
 | `base-300` | `#2e2a21` | `#ddd5c2` | Borders |
 | `base-content` | `#ece6d8` | `#1c1810` | Text |
 
@@ -148,7 +148,7 @@ Defined on `:root` with dark values, because dark is the default, and overridden
 - Under `system`, a `matchMedia` listener follows the OS live. The choice syncs across tabs through the `storage` event.
 - The script carries a nonce from `ClankHubWeb.Plugs.SecurityHeaders`; the content security policy allows no other inline script.
 
-`Layouts.theme_toggle/1` is the three-button dark / light / system pill in the header.
+`Layouts.theme_toggle/1` is the three-button dark / light / system pill at the right of the navigation bar.
 
 The Tailwind `dark:` variant is bound to the attribute: `@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *))`.
 
@@ -159,7 +159,7 @@ The Tailwind `dark:` variant is bound to the attribute: `@custom-variant dark (&
 | Text selection | `primary` at 30% |
 | Focus ring | `primary`, 2px solid, 2px offset |
 | Page-load bar | Ember → rose (`assets/js/app.js`) |
-| Active nav item | `primary` at 16% with a 2px `primary` underline |
+| Active nav item | `primary` at 18% with a 1px `primary` ring |
 
 ### Components
 
@@ -170,7 +170,8 @@ Function components live in `lib/clank_hub_web/components/`: `hub_components.ex`
 | `.panel`, `.panel-head`, `.panel-body` | `<.panel>` | A card on `--surface-card` with a 1px border and an optional uppercase heading row |
 | `.tag`, `.tag-{fix,triage,review,success,warning,error,info,accent}` | `<.tag>`, `<.kind_tag>` | A pill with a coloured dot. The label stays in the text colour; the dot and a faint tint carry the meaning |
 | `.meter`, `.meter-fill`, `.meter-pace`, `.meter-{success,warning,error,accent}` | `<.meter>` | See Meters |
-| `.nav-link`, `.nav-link-active`, `.nav-count` | `Layouts.app/1` | Header navigation and the count of entries waiting |
+| `.pillnav`, `.pillnav-items` | `Layouts.app/1` | The navigation bar: fixed, centred, floating above the bottom edge. There is no header and no sidebar. Pages end with `pb-28` so their last row clears it |
+| `.nav-link`, `.nav-link-active`, `.nav-count` | `Layouts.app/1` | A link in the bar, with its icon, and the count of entries waiting |
 | `.live-dot` | — | A pulsing ember dot beside the unit's phase. Still when the OS asks for reduced motion |
 | `.prose-post` | — | Typography for the rendered Markdown body of an entry |
 | `.md-raw` | — | Raw HTML found in a body, shown as text in a dashed box |
