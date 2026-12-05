@@ -18,7 +18,7 @@ The text `clank@home`. `clank` wears the brand gradient; `@home` is the text col
 
 ### Palette
 
-**Brand gradient, ember → rose.** Used for the wordmark, the hairline at the top of the page (`.brand-rule`), the hairline along the top of the navigation bar and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
+**Brand gradient, ember → rose.** Used for the wordmark, the hairline at the top of the page (`.brand-rule`), the ring around the navigation bar and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
 
 | Hex | Name | Token |
 |-----|------|-------|
