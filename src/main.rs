@@ -279,12 +279,15 @@ fn config_path(home: &Path) -> PathBuf {
 
 /// A path as a person would type it.
 fn tilde(path: &Path) -> String {
-    let shown = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && shown.starts_with(&home) => {
-            format!("~{}", &shown[home.len()..])
-        }
-        _ => shown,
+    tilde_under(path, std::env::var("HOME").ok().as_deref())
+}
+
+fn tilde_under(path: &Path, home: Option<&str>) -> String {
+    // `Path::strip_prefix` matches whole components, so /home/adam is not under /home/ada.
+    match home.filter(|h| !h.is_empty()).and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
@@ -1450,4 +1453,20 @@ fn demo_run(root: &Path, real_agent: Option<String>, model: Option<String>, into
         println!("    {}\n", cmd("clank demo --agent claude"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tilde_only_abbreviates_paths_inside_home() {
+        let shown = |path: &str| tilde_under(Path::new(path), Some("/home/ada"));
+        assert_eq!(shown("/home/ada"), "~");
+        assert_eq!(shown("/home/ada/x/config.toml"), "~/x/config.toml");
+        assert_eq!(shown("/home/adam/x/config.toml"), "/home/adam/x/config.toml");
+        assert_eq!(tilde_under(Path::new("/home/ada/x"), Some("/home/ada/")), "~/x");
+        assert_eq!(tilde_under(Path::new("/home/ada/x"), Some("")), "/home/ada/x");
+        assert_eq!(tilde_under(Path::new("/home/ada/x"), None), "/home/ada/x");
+    }
 }
