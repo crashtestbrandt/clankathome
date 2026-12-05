@@ -74,6 +74,11 @@ impl Workspace {
         Ok(ws)
     }
 
+    /// The change on `branch` as a bare unified diff.
+    pub fn patch(&self, branch: &str) -> Result<String> {
+        self.git(&["show", "--patch", "--format=", &format!("refs/heads/{branch}")])
+    }
+
     /// The commit on `branch` as a patch, for the donor to read before posting.
     pub fn show(&self, branch: &str) -> Result<String> {
         self.git(&["show", "--stat", "--patch", "--format=%an <%ae>%n%s%n", &format!("refs/heads/{branch}")])

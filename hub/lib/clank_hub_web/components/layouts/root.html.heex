@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf-token" content={get_csrf_token()} />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/svg+xml" href={~p"/favicon.svg"} />
+    <.live_title default="clank@home" suffix=" · clank@home">
+      {assigns[:page_title]}
+    </.live_title>
+    <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
+    <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
+    </script>
+    <script nonce={assigns[:csp_nonce]}>
+      (() => {
+        // mode = localStorage["phx:theme"] ∈ {dark, light, system}; default dark.
+        // An explicit data-theme is always set, so CSS never needs a
+        // prefers-color-scheme rule. data-mode mirrors the raw choice for the toggle.
+        const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
+        const mode = () => {
+          const stored = localStorage.getItem("phx:theme");
+          return stored === "light" || stored === "system" ? stored : "dark";
+        };
+        const apply = () => {
+          const m = mode();
+          const resolved = m === "system" ? (prefersDark.matches ? "dark" : "light") : m;
+          document.documentElement.setAttribute("data-theme", resolved);
+          document.documentElement.setAttribute("data-mode", m);
+        };
+        const setTheme = (m) => {
+          if (m === "light" || m === "system") localStorage.setItem("phx:theme", m);
+          else localStorage.removeItem("phx:theme");
+          apply();
+        };
+        apply();
+        prefersDark.addEventListener("change", apply);
+        window.addEventListener("storage", (e) => e.key === "phx:theme" && apply());
+        window.addEventListener("phx:set-theme", (e) => setTheme(e.target.dataset.phxTheme));
+      })();
+    </script>
+  </head>
+  <body class="bg-base-100 text-base-content">
+    {@inner_content}
+  </body>
+</html>

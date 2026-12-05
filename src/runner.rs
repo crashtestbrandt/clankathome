@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration, Local, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Agent, AgentRequest, AgentRun};
-use crate::budget::{Ledger, LedgerEntry, check_budget, check_headroom, in_windows, paused};
+use crate::budget::{Headroom, Ledger, LedgerEntry, check_budget, check_headroom, in_windows, paused};
 use crate::config::{Config, Mode};
 use crate::forge::Forge;
 use crate::git::Workspace;
@@ -53,23 +53,25 @@ pub enum Outcome {
 /// Should clank start a unit now? Cheap checks first; the usage probe, which
 /// costs a tiny request, only runs if they pass.
 pub fn gate(ctx: &Ctx, now: DateTime<Utc>) -> Result<Verdict> {
+    Ok(gate_detail(ctx, now)?.0)
+}
+
+/// The gate's decision, plus the usage figures if they were read on the way.
+pub fn gate_detail(ctx: &Ctx, now: DateTime<Utc>) -> Result<(Verdict, Option<Headroom>)> {
     match paused(ctx.home, now) {
         Some(Some(until)) => {
             let until = until.with_timezone(&Local).format("%a %H:%M");
-            return Ok(Verdict::no(format!("paused until {until} (`clank resume` to continue)")));
+            return Ok((Verdict::no(format!("paused until {until} (`clank resume` to continue)")), None));
         }
-        Some(None) => return Ok(Verdict::no("paused (`clank resume` to continue)")),
+        Some(None) => return Ok((Verdict::no("paused (`clank resume` to continue)"), None)),
         None => {}
     }
     if !in_windows(&ctx.cfg.windows()?, now.with_timezone(&Local)) {
-        return Ok(Verdict::no("outside the configured donation windows"));
+        return Ok((Verdict::no("outside the configured donation windows"), None));
     }
     let budget = check_budget(&ctx.cfg.budget, &Ledger::new(ctx.home).entries()?, now);
-    if !budget.ok {
-        return Ok(budget);
-    }
-    if !ctx.cfg.headroom.enabled {
-        return Ok(budget);
+    if !budget.ok || !ctx.cfg.headroom.enabled {
+        return Ok((budget, None));
     }
     let unknown = |why: String| {
         if ctx.cfg.headroom.require {
@@ -81,10 +83,11 @@ pub fn gate(ctx: &Ctx, now: DateTime<Utc>) -> Result<Verdict> {
     Ok(match ctx.agent.headroom() {
         Ok(Some(h)) => {
             let v = check_headroom(&h, &ctx.cfg.headroom, now);
-            if v.ok { Verdict::yes(format!("{}; {}", budget.reason, v.reason)) } else { v }
+            let v = if v.ok { Verdict::yes(format!("{}; {}", budget.reason, v.reason)) } else { v };
+            (v, Some(h))
         }
-        Ok(None) => unknown("subscription usage is not reported by this agent".into()),
-        Err(e) => unknown(format!("subscription usage could not be read ({e:#})")),
+        Ok(None) => (unknown("subscription usage is not reported by this agent".into()), None),
+        Err(e) => (unknown(format!("subscription usage could not be read ({e:#})")), None),
     })
 }
 
@@ -239,7 +242,10 @@ fn evaluate(ctx: &Ctx, unit: &Unit, ws: &Workspace, run: &AgentRun, entry: &mut 
         &ctx.donor,
     )?;
     entry.title = title;
-    entry.body = format!("Fixes #{n}.\n\n{body}\n\n{tail}");
+    // The agent often opens with the closing keyword itself; say it once.
+    let closes = format!("Fixes #{n}.");
+    let body = body.trim_start().strip_prefix(&closes).map_or(body.as_str(), str::trim_start);
+    entry.body = format!("{closes}\n\n{body}\n\n{tail}");
     entry.draft = fix.draft;
     entry.changes = changes.iter().map(|c| format!("{} +{} -{}", c.path, c.added, c.deleted)).collect();
     Ok(Ok(()))

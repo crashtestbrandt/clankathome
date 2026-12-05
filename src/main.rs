@@ -1,3 +1,4 @@
+mod daemon;
 mod ui;
 
 use std::cell::RefCell;
@@ -55,6 +56,15 @@ enum Cmd {
     Projects,
     /// Donate: find work, run your agent on it, and queue or post the result
     Run(RunArgs),
+    /// Run in the background of your machine, with a local API for the web interface
+    Daemon {
+        /// Port for the local API [default: chosen by the system]
+        #[arg(long, default_value_t = 0, hide_default_value = true)]
+        port: u16,
+        /// Post nothing, whatever the configured mode
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Review and post finished work
     Outbox {
         #[command(subcommand)]
@@ -197,6 +207,7 @@ fn real_main() -> Result<()> {
         Cmd::Status => status(&home),
         Cmd::Projects => projects(&home),
         Cmd::Run(args) => run(&home, args),
+        Cmd::Daemon { port, dry_run } => daemon_cmd(&home, port, dry_run),
         Cmd::Outbox { cmd } => outbox_cmd(&home, cmd.unwrap_or(OutboxCmd::List { all: false })),
         Cmd::Manifest { cmd } => manifest_cmd(cmd),
         Cmd::Demo { agent, model, keep, into } => demo_cmd(agent, model, keep, into),
@@ -239,6 +250,7 @@ fn overview() {
             &[
                 ("projects", "See your projects and the work each has on offer"),
                 ("run", "Find work, run your agent on it, queue or post the result"),
+                ("daemon", "The same, in the background, with a local API for the web interface"),
                 ("status", "Budget, subscription headroom and recent activity"),
                 ("pause", "Stop for a while; `resume` to continue"),
             ],
@@ -819,7 +831,7 @@ fn print_submitted(e: &Entry, forge: &dyn Forge, home: &Path) {
     };
     println!("{INDENT}{}", ui::ok(&what));
     let link = match (e.kind, e.result_ref) {
-        (WorkKind::Fix, Some(pr)) => forge.web_url(&e.repo, pr),
+        (WorkKind::Fix, Some(pr)) => forge.pull_url(&e.repo, pr),
         _ => forge.web_url(&e.repo, e.number),
     };
     if let Some(url) = link {
@@ -1004,6 +1016,22 @@ fn run_cycle(ctx: &Ctx, args: &RunArgs, filter: &Filter, spinner: &RefCell<Optio
     clear();
     report(&outcome?, ctx.forge, ctx.home);
     Ok(true)
+}
+
+// -------------------------------------------------------------------- daemon
+
+fn daemon_cmd(home: &Path, port: u16, dry_run: bool) -> Result<()> {
+    daemon::serve(home, daemon::Options { port, dry_run }, |shared, cfg| {
+        let mode = if dry_run { Mode::DryRun } else { cfg.mode };
+        ui::header(Face::Busy, &["daemon", &format!("@{}", shared.donor()), &cfg.agent.kind, &mode_line(mode)]);
+        ui::kv(
+            "local api",
+            &format!("http://127.0.0.1:{} {}", shared.port(), ui::dim("· loopback only, token required")),
+        );
+        ui::kv("found via", &tilde(&home.join("daemon.json")));
+        ui::kv("interface", &format!("{} {}", cmd("cd hub && mix phx.server"), ui::dim("· optional")));
+        println!("\n  {}\n", ui::dim("Ctrl-C to stop."));
+    })
 }
 
 // -------------------------------------------------------------------- outbox

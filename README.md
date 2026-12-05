@@ -13,7 +13,7 @@ Two rules shape everything else:
 1. **Your subscription never leaves your machine.** Clank does not pool, proxy or share credentials. It runs the agent CLI you already have installed and logged in (`claude` or `codex`), locally, in that CLI's sandbox.
 2. **Projects opt in.** Work only goes to repositories whose maintainers committed a manifest saying what they want and how much of it. No manifest, no donated work. Deleting the manifest opts out immediately.
 
-> **Status: v0.1, early.** The pipeline is tested end to end against a local stand-in project, with a scripted agent and with real Claude Code and Codex. It has not yet been run against a live GitHub project, so treat the parts that post to GitHub as unproven. See [what is and isn't verified](#what-is-and-isnt-verified).
+> **Status: v0.1, early.** The pipeline is tested end to end against a local stand-in project, and has posted its first real results to this repository. It has not yet worked on a project owned by someone else. See [what is and isn't verified](#what-is-and-isnt-verified).
 
 ## See it first
 
@@ -123,6 +123,15 @@ Everything an agent wrote goes through the outbox. In `queue` mode, nothing is p
 
 `clank pause` stops new work from starting, including in an already-running `clank run`. If a run is killed mid-unit (laptop lid, power, Ctrl-C), the next start notices, releases the claim it was holding, and says so. `clank clean` frees disk space without touching pending work.
 
+### Run it in the background, with a web interface
+
+```sh
+clank daemon                  # the same loop as `clank run`, plus a local API
+cd hub && mix phx.server      # optional: the web interface; open the link it prints
+```
+
+The web interface is for the jobs a terminal does badly: reading a diff beside the exact text that will be posted before you approve it, watching a unit move through its phases live, and editing your schedule. It holds no state and no credentials. The daemon does all the work and every GitHub call; the interface only asks. Both listen on your machine's loopback address only and require a token.
+
 ### Tab completion
 
 ```sh
@@ -179,7 +188,8 @@ What is not yet covered, including that checks are reported by the agent and not
 | The full unit lifecycle (claim, checkout, work, checks, outbox, push, pull request, comments, recovery) | End-to-end tested with real git against an in-memory GitHub |
 | Claude Code and Codex adapters, sandboxing, usage readout | Run for real on macOS (Claude Code 2.1, Codex CLI 0.173) against the local demo project |
 | Reading from GitHub (repository lookup, manifests, topic search) | Run against live public repositories |
-| Writing to GitHub (claims, forks, pushes, pull requests, comments) | **Not yet run against live GitHub** |
+| Writing to GitHub (claims, pushes, pull requests, comments) | Run live against this repository: a triage report on [#3](https://github.com/crashtestbrandt/clankathome/issues/3) and a fix as [#5](https://github.com/crashtestbrandt/clankathome/pull/5) |
+| Forking another owner's project, and review work | **Not yet run against live GitHub** (both need a second account) |
 | Linux, Windows | **Not yet run** |
 
 ## More
