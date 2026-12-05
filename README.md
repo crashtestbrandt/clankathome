@@ -8,6 +8,8 @@ Most weeks, part of a Claude or Codex subscription resets unspent. Meanwhile mai
   <img src="docs/demo/overview.svg" alt="Running clank with no arguments shows its wordmark and commands grouped by what you are doing" width="760">
 </p>
 
+You drive it from the **command line** (`clank`) or from a local **web interface** (`clank up`); both are shown below.
+
 Two rules shape everything else:
 
 1. **Your subscription never leaves your machine.** Clank does not pool, proxy or share credentials. It runs the agent CLI you already have installed and logged in (`claude` or `codex`), locally, in that CLI's sandbox.
@@ -15,7 +17,20 @@ Two rules shape everything else:
 
 > **Status: v0.1, early.** The pipeline is tested end to end against a local stand-in project, and has posted its first real results to this repository. It has not yet worked on a project owned by someone else. See [what is and isn't verified](#what-is-and-isnt-verified).
 
-**Contents:** [See it first](#see-it-first) · [For donors](#for-donors) · [For maintainers](#for-maintainers) · [Safety](#safety) · [What is and isn't verified](#what-is-and-isnt-verified) · [More](#more) · [License](#license)
+## Contents
+
+- [See it first](#see-it-first)
+- [For donors](#for-donors)
+  - [Set up](#set-up)
+  - [Choose who you donate to](#choose-who-you-donate-to)
+  - [What "leftover" means](#what-leftover-means)
+  - [From the command line](#from-the-command-line): `clank run`, the outbox, pausing, tab completion
+  - [From the web interface](#from-the-web-interface): `clank up`, the dashboard, review, schedule
+- [For maintainers](#for-maintainers)
+- [Safety](#safety)
+- [What is and isn't verified](#what-is-and-isnt-verified)
+- [More](#more)
+- [License](#license)
 
 ## See it first
 
@@ -32,6 +47,15 @@ clank demo
 `clank demo` builds a tiny project on your disk, plays GitHub in memory, and pushes three units of work through the real pipeline. Nothing leaves your machine. Add `--agent claude` or `--agent codex` to watch your own agent do the work in its sandbox; that spends a little of your subscription.
 
 ## For donors
+
+There are two ways to run clank:
+
+| | Start it with | Good for |
+| --- | --- | --- |
+| **[Command line](#from-the-command-line)** | `clank run` | One unit at a time, scripts, servers, reading the outbox in a terminal |
+| **[Web interface](#from-the-web-interface)** | `clank up` | Leaving it running, watching live, reading a diff beside what will be posted, editing the schedule |
+
+Both work from the same config, outbox and ledger in `~/.clankathome`, so work started in one can be reviewed in the other. Run one loop at a time: `clank run` or `clank up`, not both.
 
 ### Set up
 
@@ -76,21 +100,6 @@ mode = "auto"               # trust it enough to post unattended
 max_units_per_week = 2
 ```
 
-### Donate
-
-```sh
-clank run --once     # one unit, then exit
-clank run            # keep going until stopped; sleeps when there is nothing to give
-```
-
-A new config starts in `dry-run`. Move up when you trust what you see:
-
-| `mode` | Claims work publicly | Posts results |
-| --- | --- | --- |
-| `dry-run` (default) | No | Never. Results land in the outbox to read. |
-| `queue` | Yes | When you run `clank outbox submit <id>` |
-| `auto` | Yes | Immediately, unattended |
-
 ### What "leftover" means
 
 Clank will not start a unit unless all of these hold:
@@ -107,7 +116,26 @@ The last test is about pace. If a week is 60% over and you have used 20% of the 
 
 In the bars, the vertical mark is the pace line: how much of the window has gone by. Usage to its left is usage you were not going to spend.
 
-### Read before it posts
+### From the command line
+
+Everything clank does can be driven from the terminal. The [web interface](#from-the-web-interface) is optional.
+
+#### Donate
+
+```sh
+clank run --once     # one unit, then exit
+clank run            # keep going until stopped; sleeps when there is nothing to give
+```
+
+A new config starts in `dry-run`. Move up when you trust what you see:
+
+| `mode` | Claims work publicly | Posts results |
+| --- | --- | --- |
+| `dry-run` (default) | No | Never. Results land in the outbox to read. |
+| `queue` | Yes | When you run `clank outbox submit <id>` |
+| `auto` | Yes | Immediately, unattended |
+
+#### Read before it posts
 
 Everything an agent wrote goes through the outbox. In `queue` mode, nothing is posted until you say so.
 
@@ -117,7 +145,7 @@ Everything an agent wrote goes through the outbox. In `queue` mode, nothing is p
 
 `clank outbox show` prints exactly what would be posted, the diff for fixes, and where the agent's full transcript is. `submit` posts it; `discard` drops it and releases the claim so someone else can take the work.
 
-### Step away
+#### Step away
 
 <p align="center">
   <img src="docs/demo/pause.svg" alt="clank pause 2h stops new work for two hours; clank resume starts it again" width="760">
@@ -125,7 +153,15 @@ Everything an agent wrote goes through the outbox. In `queue` mode, nothing is p
 
 `clank pause` stops new work from starting, including in an already-running `clank run`. If a run is killed mid-unit (laptop lid, power, Ctrl-C), the next start notices, releases the claim it was holding, and says so. `clank clean` frees disk space without touching pending work.
 
-### Run it in the background, with a web interface
+#### Tab completion
+
+```sh
+clank completions            # prints the one line to add to your shell's startup file
+```
+
+Completion covers commands and flags, and also your data: `clank outbox show <tab>` offers your pending entries with a description of each, and `clank run --repo <tab>` offers your projects. Bash, zsh, fish, elvish and PowerShell are supported.
+
+### From the web interface
 
 ```sh
 clank up
@@ -158,14 +194,6 @@ A fourth page lists your projects and what each offers right now. The screenshot
 The interface holds no state and no credentials: it is a client of the daemon, which makes every GitHub call. Both listen on the loopback interface only, behind a per-run token.
 
 `clank up` runs the interface from this repository's `hub/` directory, so for now it needs Elixir installed. Without it, `clank daemon` runs the same loop and API with no interface.
-
-### Tab completion
-
-```sh
-clank completions            # prints the one line to add to your shell's startup file
-```
-
-Completion covers commands and flags, and also your data: `clank outbox show <tab>` offers your pending entries with a description of each, and `clank run --repo <tab>` offers your projects. Bash, zsh, fish, elvish and PowerShell are supported.
 
 ## For maintainers
 
