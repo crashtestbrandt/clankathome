@@ -18,7 +18,7 @@ The text `clank@home`. `clank` wears the brand gradient; `@home` is the text col
 
 ### Palette
 
-**Brand gradient, ember → rose.** Used for the wordmark, the hairline at the top of the page (`.brand-rule`), the ring around the navigation bar and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
+**Brand gradient, ember → rose.** Used for the wordmark, the ring around the navigation bar, which travels slowly round it and holds still under `prefers-reduced-motion`, and the page-load bar (`assets/js/app.js`). Nowhere else: a gradient that appears everywhere stops meaning anything.
 
 | Hex | Name | Token |
 |-----|------|-------|
@@ -134,7 +134,7 @@ Defined on `:root` with dark values, because dark is the default, and overridden
 | `--ink-muted` | text at 62% | text at 62% | Secondary text |
 | `--kind-fix`, `--kind-triage`, `--kind-review` | see Work kinds | | `.tag-fix`, `.tag-triage`, `.tag-review` |
 | `--link-color` | `#74a4ff` | `#2f5fd0` | Links in content |
-| `--brand-ember`, `--brand-rose`, `--brand-gradient` | same in both | | Wordmark, `.brand-rule` |
+| `--brand-ember`, `--brand-rose`, `--brand-gradient` | same in both | | Wordmark, the navigation bar's ring |
 
 **Why `--ink-*` exists.** The brand's semantic colours are pastels tuned for a dark page. As a thin bar or a 12px word on cream they vanish. The daisyUI tokens keep the brand hexes for filled surfaces with dark text on them (buttons, the nav count); anything drawn or read directly on the page uses the `--ink-*` step for its theme.
 

@@ -216,12 +216,6 @@ code, pre, kbd, samp, .font-mono {
   background-clip: text;
 }
 
-/* A hairline of the gradient under the header. */
-.brand-rule {
-  height: 2px;
-  background: var(--brand-gradient);
-}
-
 /* ── Links ─────────────────────────────────────────────────────────── */
 a:not(.btn):not(.wordmark):not(.nav-link):not(.row-link):not([class*="alert"]) {
   color: var(--link-color);
@@ -250,9 +244,15 @@ a:not(.btn):not(.wordmark):not(.nav-link):not(.row-link):not([class*="alert"]):h
   box-shadow: 0 18px 44px -16px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(10px);
 }
-/* The brand gradient as a ring all the way round the bar. The ring is a
-   gradient-filled layer with its middle masked out, so the bar itself stays
-   translucent. */
+/* The brand gradient as a ring all the way round the bar, travelling
+   slowly. The ring is a gradient-filled layer with its middle masked out,
+   so the bar itself stays translucent. The gradient is conic, ember to
+   rose and back, and what moves is the angle it starts from. */
+@property --ring-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
 .pillnav {
   border-color: transparent;
 }
@@ -262,11 +262,29 @@ a:not(.btn):not(.wordmark):not(.nav-link):not(.row-link):not([class*="alert"]):h
   inset: -1px;
   padding: 1.5px;
   border-radius: inherit;
-  background: var(--brand-gradient);
+  background: conic-gradient(
+    from var(--ring-angle),
+    var(--brand-ember),
+    var(--brand-rose),
+    var(--brand-ember),
+    var(--brand-rose),
+    var(--brand-ember)
+  );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   pointer-events: none;
+}
+/* Still for anyone who asked their system for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .pillnav::before {
+    animation: ring-travel 9s linear infinite;
+  }
+}
+@keyframes ring-travel {
+  to {
+    --ring-angle: 360deg;
+  }
 }
 .pillnav-items {
   display: flex;
