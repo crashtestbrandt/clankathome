@@ -63,7 +63,7 @@ jobs:
         run: |
           name="clank-$GITHUB_REF_NAME-${{ matrix.target }}"
           mkdir "$name"
-          cp README.md ROADMAP.md "$name/"
+          cp README.md ROADMAP.md LICENSE LICENSE-APACHE LICENSE-MIT "$name/"
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp "target/${{ matrix.target }}/release/clank.exe" "$name/"
             7z a "$name.zip" "$name" > /dev/null

@@ -189,4 +189,10 @@ What is not yet covered, including that checks are reported by the agent and not
 - [docs/protocol.md](docs/protocol.md): claims, results, registries and discovery
 - [ROADMAP.md](ROADMAP.md): what comes next, including the coordinator
 
+## License
+
+**MIT OR Apache-2.0**, at your option. See [LICENSE](LICENSE).
+
+Contributions are dual-licensed the same way. Inbound equals outbound; no CLA.
+
 The animations in this README are recordings of the real binary, regenerated with `python3 scripts/record-demos.py`.
