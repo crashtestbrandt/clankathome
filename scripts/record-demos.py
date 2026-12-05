@@ -72,6 +72,7 @@ class Stage:
             "HOME": str(self.home),
             "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
             "CLICOLOR_FORCE": "1",
+            "COLORTERM": "truecolor",
             "TMPDIR": str(tmp),
             "LANG": "en_US.UTF-8",
             "TERM": "xterm-256color",
@@ -103,7 +104,8 @@ def cells(line):
         out += [(ch, style) for ch in line[pos:m.start()]]
         pos = m.end()
         color, bold, dim = style
-        for code in (m.group(1) or "0").split(";"):
+        rgb = re.fullmatch(r"38;2;(\d+);(\d+);(\d+)", m.group(1))
+        for code in [] if rgb else (m.group(1) or "0").split(";"):
             if code in ("0", ""):
                 color, bold, dim = None, False, False
             elif code == "1":
@@ -112,6 +114,8 @@ def cells(line):
                 dim = True
             elif code in COLORS:
                 color = COLORS[code]
+        if rgb:
+            color = "#%02x%02x%02x" % tuple(int(v) for v in rgb.groups())
         style = (color, bold, dim)
     out += [(ch, style) for ch in line[pos:]]
     return out
@@ -161,7 +165,7 @@ def render(title, steps):
     lines, t = [], 0.7  # each: (cells, appear_at, typed_until or None)
     for command, output in steps:
         typed = t + 0.3 + 0.045 * len(command)
-        prompt = [("$", (COLORS["32"], True, False)), (" ", (None, False, False))]
+        prompt = [("$", ("#ffb048", True, False)), (" ", (None, False, False))]
         lines.append((prompt + [(ch, (None, True, False)) for ch in command], t, typed))
         t = typed + 0.45
         for raw in output:
@@ -242,6 +246,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         stage = Stage(pathlib.Path(tmp).resolve())
         recordings = {}
+
+        recordings["overview"] = ("clank", [("clank", stage.run("clank"))])
 
         # A donor's first minutes.
         init = stage.run("clank init")

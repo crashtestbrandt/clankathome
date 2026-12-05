@@ -5,7 +5,7 @@
 Most weeks, part of a Claude or Codex subscription resets unspent. Meanwhile maintainers have issues nobody has time to reproduce, pull requests waiting on a first review, and small bugs with obvious fixes. `clank` is a client, in the spirit of Folding@Home, that notices when you have usage to spare and spends it on that work.
 
 <p align="center">
-  <img src="docs/demo/demo.svg" alt="clank demo: three units of simulated work are found, claimed, worked, checked and posted" width="760">
+  <img src="docs/demo/overview.svg" alt="Running clank with no arguments shows its wordmark and commands grouped by what you are doing" width="760">
 </p>
 
 Two rules shape everything else:
@@ -23,7 +23,11 @@ cargo install --path .
 clank demo
 ```
 
-`clank demo` (recorded above) builds a tiny project on your disk, plays GitHub in memory, and pushes three units of work through the real pipeline. Nothing leaves your machine. Add `--agent claude` or `--agent codex` to watch your own agent do the work in its sandbox; that spends a little of your subscription.
+<p align="center">
+  <img src="docs/demo/demo.svg" alt="clank demo: three units of simulated work are found, claimed, worked, checked and posted" width="760">
+</p>
+
+`clank demo` builds a tiny project on your disk, plays GitHub in memory, and pushes three units of work through the real pipeline. Nothing leaves your machine. Add `--agent claude` or `--agent codex` to watch your own agent do the work in its sandbox; that spends a little of your subscription.
 
 ## For donors
 

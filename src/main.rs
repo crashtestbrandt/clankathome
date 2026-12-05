@@ -30,13 +30,13 @@ use ui::{Face, Spinner};
 
 /// Donate leftover AI subscription headroom to open source projects that asked for it.
 #[derive(Parser)]
-#[command(name = "clank", version, about)]
+#[command(name = "clank", version, about, styles = help_styles())]
 struct Cli {
     /// Where config, ledger, workspaces and outbox live [default: ~/.clankathome]
     #[arg(long, global = true, value_name = "DIR", value_hint = ValueHint::DirPath)]
     home: Option<PathBuf>,
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -164,8 +164,19 @@ enum ManifestCmd {
 }
 
 fn main() {
+    // Exit quietly when output is piped into something that stops reading
+    // (`clank demo | head`), as other command-line tools do.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     if let Err(e) = real_main() {
-        eprintln!("\n  {} {}\n", ui::face(Face::Broken), ui::red(&format!("{e:#}")));
+        let text = format!("{e:#}");
+        // A parenthesised suggestion at the end of a message reads better as a hint.
+        match text.rsplit_once(" (").filter(|(_, tail)| tail.ends_with(')') && !tail.starts_with("os error")) {
+            Some((what, tip)) => eprintln!("\n{}\n{}\n", ui::error(what), ui::hint(tip.trim_end_matches(')'))),
+            None => eprintln!("\n{}\n", ui::error(&text)),
+        }
         std::process::exit(1);
     }
 }
@@ -176,7 +187,11 @@ fn real_main() -> Result<()> {
     CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
     let home = config::clank_home(cli.home)?;
-    match cli.cmd {
+    let Some(command) = cli.cmd else {
+        overview();
+        return Ok(());
+    };
+    match command {
         Cmd::Init { force } => init(&home, force),
         Cmd::Doctor => doctor(&home),
         Cmd::Status => status(&home),
@@ -190,6 +205,72 @@ fn real_main() -> Result<()> {
         Cmd::Clean { all } => clean(&home, all),
         Cmd::Completions { shell } => completions(shell),
     }
+}
+
+/// Colours for `--help`, matching the rest of the output.
+fn help_styles() -> clap::builder::Styles {
+    use clap::builder::styling::{AnsiColor, Color, RgbColor, Style};
+    let rich = std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit"));
+    let pick = |(r, g, b): (u8, u8, u8), basic: AnsiColor| {
+        Some(if rich { Color::Rgb(RgbColor(r, g, b)) } else { Color::Ansi(basic) })
+    };
+    let heading = Style::new().bold().fg_color(pick(ui::EMBER, AnsiColor::Yellow));
+    clap::builder::Styles::styled()
+        .header(heading)
+        .usage(heading)
+        .literal(Style::new().bold())
+        .placeholder(Style::new().fg_color(pick(ui::ROSE, AnsiColor::Magenta)))
+}
+
+/// What bare `clank` prints: the commands, grouped by what you are doing.
+fn overview() {
+    ui::banner(env!("CARGO_PKG_VERSION"), "give away the AI headroom you weren't going to use");
+    let groups: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "Start here",
+            &[
+                ("demo", "Watch a simulated donation, entirely on this machine"),
+                ("init", "Write a starter config"),
+                ("doctor", "Check this machine is set up"),
+            ],
+        ),
+        (
+            "Donate",
+            &[
+                ("projects", "See your projects and the work each has on offer"),
+                ("run", "Find work, run your agent on it, queue or post the result"),
+                ("status", "Budget, subscription headroom and recent activity"),
+                ("pause", "Stop for a while; `resume` to continue"),
+            ],
+        ),
+        (
+            "Review before it posts",
+            &[
+                ("outbox", "List finished work waiting for you"),
+                ("outbox show", "Read exactly what would be posted"),
+                ("outbox submit", "Post it"),
+            ],
+        ),
+        (
+            "For maintainers",
+            &[
+                ("manifest init", "Print a starter manifest to opt a project in"),
+                ("manifest check", "Validate a manifest, here or on GitHub"),
+            ],
+        ),
+        (
+            "Housekeeping",
+            &[("clean", "Free disk space without touching pending work"), ("completions", "Set up tab completion")],
+        ),
+    ];
+    for (title, commands) in groups {
+        println!("{}", ui::bold(title));
+        for (name, about) in commands {
+            println!("  {}  {about}", ui::accent(&ui::pad(name, 14)));
+        }
+        println!();
+    }
+    println!("{}\n", ui::dim("`clank help <command>` explains one. Nothing is posted until you leave dry-run mode."));
 }
 
 fn config_path(home: &Path) -> PathBuf {
@@ -238,7 +319,7 @@ fn mode_line(mode: Mode) -> String {
 }
 
 fn cmd(text: &str) -> String {
-    ui::cyan(text)
+    ui::accent(text)
 }
 
 // --------------------------------------------------------------- completions

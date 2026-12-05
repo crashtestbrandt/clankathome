@@ -231,8 +231,10 @@ pub struct ProjectsCfg {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("no config at {} (run `clank init`)", path.display()))?;
+        if !path.exists() {
+            bail!("no config at {} (run `clank init` to write one)", path.display());
+        }
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("in {}", path.display()))
     }
 
