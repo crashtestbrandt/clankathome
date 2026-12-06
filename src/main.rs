@@ -369,6 +369,29 @@ fn mode_line(mode: Mode) -> String {
     format!("{word} {} {}", ui::dim("·"), mode_meaning(mode))
 }
 
+/// The mode a run's header shows. With `--dry-run` that is the whole story.
+/// Otherwise it is the mode of the one project named, or the default with a
+/// note when some projects are set differently, so the header never claims a
+/// mode the next unit will not use.
+fn header_mode(cfg: &Config, dry_run: bool, only: Option<&RepoId>) -> String {
+    if dry_run {
+        return mode_line(Mode::DryRun);
+    }
+    if let Some(repo) = only {
+        return mode_line(cfg.mode_for(repo, false));
+    }
+    let others: Vec<String> = cfg
+        .project
+        .iter()
+        .filter_map(|(repo, o)| o.mode.filter(|m| *m != cfg.mode).map(|m| format!("{repo} is {}", mode_word(m))))
+        .collect();
+    if others.is_empty() {
+        mode_line(cfg.mode)
+    } else {
+        format!("{} {}", mode_line(cfg.mode), ui::dim(&format!("· but {}", others.join(", "))))
+    }
+}
+
 fn cmd(text: &str) -> String {
     ui::accent(text)
 }
@@ -980,7 +1003,6 @@ fn run(home: &Path, args: RunArgs) -> Result<()> {
         );
     }
     let team = agent::build_team(&cfg, home)?;
-    let mode = if args.dry_run { Mode::DryRun } else { cfg.mode };
 
     let spinner: RefCell<Option<Spinner>> = RefCell::new(None);
     let progress = |label: &str| {
@@ -1004,7 +1026,10 @@ fn run(home: &Path, args: RunArgs) -> Result<()> {
     let filter = Filter { kind: args.kind, number: args.number, held: Vec::new() };
     let nap = Duration::from_secs(cfg.budget.poll_minutes.max(1) * 60);
     let names: Vec<&str> = team.iter().map(|a| a.name()).collect();
-    ui::header(Face::Busy, &[&format!("@{donor}"), &names.join(" + "), &mode_line(mode)]);
+    ui::header(
+        Face::Busy,
+        &[&format!("@{donor}"), &names.join(" + "), &header_mode(&cfg, args.dry_run, args.repo.as_ref())],
+    );
 
     // A previous run may have died mid-unit. Let go of what it was holding.
     for left in runner::recover(&ctxs[0]) {
@@ -1148,8 +1173,10 @@ fn run_cycle(
 
 fn daemon_cmd(home: &Path, port: u16, dry_run: bool) -> Result<()> {
     daemon::serve(home, daemon::Options { port, dry_run, companion: None }, |shared, cfg| {
-        let mode = if dry_run { Mode::DryRun } else { cfg.mode };
-        ui::header(Face::Busy, &["daemon", &format!("@{}", shared.donor()), &team_names(cfg), &mode_line(mode)]);
+        ui::header(
+            Face::Busy,
+            &["daemon", &format!("@{}", shared.donor()), &team_names(cfg), &header_mode(cfg, dry_run, None)],
+        );
         ui::kv(
             "local api",
             &format!("http://127.0.0.1:{} {}", shared.port(), ui::dim("· loopback only, token required")),
@@ -1299,8 +1326,10 @@ fn up_cmd(home: &Path, dry_run: bool, no_open: bool, ui_port: u16) -> Result<()>
 
     let options = daemon::Options { port: 0, dry_run, companion: Some(child.id()) };
     let result = daemon::serve(home, options, |shared, cfg| {
-        let mode = if dry_run { Mode::DryRun } else { cfg.mode };
-        ui::header(Face::Busy, &["up", &format!("@{}", shared.donor()), &team_names(cfg), &mode_line(mode)]);
+        ui::header(
+            Face::Busy,
+            &["up", &format!("@{}", shared.donor()), &team_names(cfg), &header_mode(cfg, dry_run, None)],
+        );
         ui::kv("daemon", &format!("running {}", ui::dim("· local API on loopback, token required")));
         ui::kv("interface", &format!("http://127.0.0.1:{ui_port} {}", ui::dim("· starting")));
         println!("\n  {}\n", ui::dim("Ctrl-C stops both."));
