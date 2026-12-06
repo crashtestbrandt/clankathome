@@ -153,7 +153,7 @@ clank up          # the daemon, the web interface, and a browser tab, in one com
 clank daemon      # or the daemon alone
 ```
 
-`clank up` makes the interface's access token itself and opens the signed-in link, so there is nothing to copy. Stopping it stops both.
+`clank up` makes the interface's access token itself and opens the signed-in link, so there is nothing to copy. Stopping it stops both: Ctrl-C where it was started, or `clank down` from anywhere. A unit in progress when it stops is lost, and its claim is released the next time clank starts.
 
 Both protect themselves the same way: loopback only, a token per run, and requests with an unexpected `Host` header are refused, so a web page you visit cannot reach them.
 

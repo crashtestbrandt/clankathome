@@ -830,6 +830,30 @@ pub struct Options {
     pub companion: Option<u32>,
 }
 
+/// Stop the daemon running in `home`, and the web interface with it.
+/// Returns its process id, or `None` if none was running.
+pub fn stop(home: &Path) -> Result<Option<u32>> {
+    let note = home.join("daemon.json");
+    let Some(found) = running(home) else {
+        // Left behind by a daemon that was killed outright.
+        let _ = std::fs::remove_file(&note);
+        return Ok(None);
+    };
+    let pid = found["pid"].as_u64().context("daemon.json names no process")? as u32;
+    let port = found["port"].as_u64().unwrap_or_default() as u16;
+    stop_process(pid);
+    // It removes its own note and stops the interface on the way out.
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    for _ in 0..60 {
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err() {
+            let _ = std::fs::remove_file(&note);
+            return Ok(Some(pid));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    bail!("process {pid} was asked to stop and is still running")
+}
+
 /// Ask another process to stop.
 fn stop_process(pid: u32) {
     #[cfg(unix)]
@@ -845,7 +869,7 @@ fn stop_process(pid: u32) {
 /// Run the daemon until it is killed.
 pub fn serve(home: &Path, options: Options, announce: impl FnOnce(&Shared, &Config)) -> Result<()> {
     if let Some(other) = running(home) {
-        bail!("a clank daemon is already running here (pid {}, port {})", other["pid"], other["port"]);
+        bail!("clank is already running here, as process {} (`clank down` stops it)", other["pid"]);
     }
     let cfg = Config::load(&home.join("config.toml"))?;
     let donor = Gh.viewer().context("clank needs a signed-in `gh` to talk to GitHub")?;

@@ -77,6 +77,8 @@ enum Cmd {
         #[arg(long, default_value_t = 4747)]
         ui_port: u16,
     },
+    /// Stop the daemon and the web interface, wherever they were started
+    Down,
     /// Review and post finished work
     Outbox {
         #[command(subcommand)]
@@ -246,6 +248,7 @@ fn real_main() -> Result<()> {
         Cmd::Run(args) => run(&home, args),
         Cmd::Daemon { port, dry_run } => daemon_cmd(&home, port, dry_run),
         Cmd::Up { dry_run, no_open, ui_port } => up_cmd(&home, dry_run, no_open, ui_port),
+        Cmd::Down => down_cmd(&home),
         Cmd::Outbox { cmd } => outbox_cmd(&home, cmd.unwrap_or(OutboxCmd::List { all: false })),
         Cmd::Manifest { cmd } => manifest_cmd(&home, cmd),
         Cmd::Demo { agent, model, keep, into } => demo_cmd(agent, model, keep, into),
@@ -290,6 +293,7 @@ fn overview() {
                 ("projects", "See your projects and the work each has on offer"),
                 ("run", "Find work, run your agent on it, queue or post the result"),
                 ("up", "Start the daemon and the web interface, and open it in your browser"),
+                ("down", "Stop them"),
                 ("status", "Budget, subscription headroom and recent activity"),
                 ("pause", "Stop for a while; `resume` to continue"),
             ],
@@ -1188,6 +1192,35 @@ fn daemon_cmd(home: &Path, port: u16, dry_run: bool) -> Result<()> {
         );
         println!("\n  {}\n", ui::dim("Ctrl-C to stop."));
     })
+}
+
+/// `clank down`: stop what `clank up` or `clank daemon` started, from any
+/// terminal.
+fn down_cmd(home: &Path) -> Result<()> {
+    // Read before stopping: the daemon does not tidy these away itself.
+    let working = runner::inflight_all(home);
+    let stopped = daemon::stop(home)?;
+    ui::header(Face::Asleep, &["down"]);
+    match stopped {
+        None => println!("  Clank was not running here.\n"),
+        Some(pid) => {
+            println!(
+                "  {}",
+                ui::ok(&format!("stopped the daemon and the web interface {}", ui::dim(&format!("· process {pid}"))))
+            );
+            for unit in &working {
+                println!(
+                    "  {}",
+                    ui::warn(&format!(
+                        "{}#{} ({}) was in progress and is lost; its claim is released the next time clank starts",
+                        unit.repo, unit.number, unit.kind
+                    ))
+                );
+            }
+            println!("  {}\n", ui::dim("Results already in the outbox are kept."));
+        }
+    }
+    Ok(())
 }
 
 /// A web interface clank can start.
