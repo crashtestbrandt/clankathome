@@ -1,6 +1,6 @@
 [package]
 name = "clankathome"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Donate leftover AI subscription headroom to open source projects that asked for it"
 readme = "README.md"
