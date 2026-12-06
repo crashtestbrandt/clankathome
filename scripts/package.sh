@@ -30,7 +30,13 @@ echo "::group::web interface"
   export MIX_ENV=prod
   mix local.hex --force --if-missing
   mix local.rebar --force --if-missing
-  mix deps.get --only prod
+  # Two dependencies are fetched from GitHub by git, which now and then
+  # fails for a moment. Try a few times before giving up.
+  for attempt in 1 2 3; do
+    mix deps.get --only prod && break
+    [ "$attempt" = 3 ] && { echo "::error::dependencies could not be fetched"; exit 1; }
+    sleep $((attempt * 10))
+  done
   mix compile
   mix assets.setup
   mix assets.deploy
