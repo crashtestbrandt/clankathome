@@ -195,7 +195,7 @@ Completion covers commands and flags, and also your data: `clank outbox show <ta
 clank up
 ```
 
-One command starts the daemon, starts the web interface, and opens it in your browser, already signed in. Ctrl-C stops both. On a first run with no config, it writes one for you (in `dry-run`).
+One command starts the daemon, starts the web interface, and opens it in your browser, already signed in. Ctrl-C stops both, and so does `clank down` from any terminal. On a first run with no config, it writes one for you (in `dry-run`).
 
 The interface is for the jobs a terminal does badly.
 
